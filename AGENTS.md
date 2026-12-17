@@ -1,3 +1,3 @@
 # 插件开发约定
 
-每个新插件都在 plugins/ 下新建独立文件夹开发，与 nexus、nexus-bookmarks、nexus-inbox 同级。源码、测试、构建配置和发布包都放在各自的插件目录里。除非用户明确要求修改 Nexus Sync，否则通过现有 SDK 或接口集成，不把新插件的代码写进 nexus/。
+所有自研业务插件统一放在 `nexus-plugins/` 仓库下（各插件拥有独立子目录，包含各自的源码、测试、构建配置和发布包），与核心仓库 `../nexus-sync/` 同级。除非用户明确要求修改 Nexus Sync，否则通过现有 SDK 或 Console 桥接接口集成，不把新插件的业务代码写进 `nexus-sync/`。
