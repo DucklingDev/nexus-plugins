@@ -1,0 +1,10 @@
+# Keep Nexus Sync core repository independent (DucklingDev/nexus-sync)
+/nexus/
+
+# OS & build artifacts
+.DS_Store
+**/.DS_Store
+**/node_modules/
+**/dist/
+**/*.zip
+**/data.json

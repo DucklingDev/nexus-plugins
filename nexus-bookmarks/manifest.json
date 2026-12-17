@@ -1,0 +1,9 @@
+{
+  "id": "nexus-bookmarks",
+  "name": "Nexus Bookmarks",
+  "version": "1.0.6",
+  "minAppVersion": "1.6.0",
+  "description": "A simple, lightweight, cross-device Chrome-style bookmark manager for Obsidian powered by Nexus Sync.",
+  "author": "Nexus",
+  "isDesktopOnly": false
+}

@@ -1,0 +1,17 @@
+{
+  "id": "nexus-attachments",
+  "name": "Nexus Attachments",
+  "version": "0.5.0",
+  "minAppVersion": "1.8.7",
+  "description": "Preview, organize and undo attachment moves, inspect references and find duplicates.",
+  "author": "Nexus",
+  "isDesktopOnly": false,
+  "nexus": {
+    "console": {
+      "enabled": true,
+      "title": "附件管理",
+      "icon": "paperclip",
+      "entry": "console/index.html"
+    }
+  }
+}

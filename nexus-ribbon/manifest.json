@@ -1,0 +1,17 @@
+{
+  "id": "nexus-ribbon",
+  "name": "Nexus Ribbon",
+  "version": "0.3.0",
+  "minAppVersion": "1.6.0",
+  "description": "Manage ribbon actions, groups and shortcuts on mobile, desktop and in a local browser with optional Nexus Sync.",
+  "author": "Nexus",
+  "isDesktopOnly": false,
+  "nexus": {
+    "console": {
+      "enabled": true,
+      "title": "工具栏管理",
+      "icon": "panel-left",
+      "entry": "console/index.html"
+    }
+  }
+}

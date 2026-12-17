@@ -1,0 +1,39 @@
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="styles.css">
+<div class="shell">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <h2>待办事项</h2>
+      <span id="vault" class="vault-pill"></span>
+    </div>
+    <nav id="nav"></nav>
+    <form id="new-list-form" class="new-list-form">
+      <input id="new-list-name" type="text" placeholder="新建清单名称…">
+      <button type="submit">添加</button>
+    </form>
+  </aside>
+  <main class="main">
+    <header class="main-head">
+      <div class="title-wrap">
+        <h1 id="view-title">今天</h1>
+        <span id="view-count" class="count-pill">0</span>
+      </div>
+      <input id="search" type="search" placeholder="搜索任务…">
+    </header>
+    <form id="quick-form" class="quick-form">
+      <input id="quick-title" type="text" placeholder="添加新任务，按回车快速保存…" autocomplete="off">
+      <input id="quick-date" type="date" aria-label="截止日期">
+      <select id="quick-prio" aria-label="优先级">
+        <option value="0">无优先级</option>
+        <option value="1">低优先级</option>
+        <option value="2">中优先级</option>
+        <option value="3">高优先级</option>
+      </select>
+      <button type="submit" class="primary">添加</button>
+    </form>
+    <p id="error" role="alert"></p>
+    <div id="tasks" class="tasks"></div>
+  </main>
+</div>
+<div id="toast" role="status" hidden></div>
+<script src="index.js"></script>

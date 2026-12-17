@@ -1,0 +1,100 @@
+<meta name="nexus-navigation" content="panel-settings">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="styles.css">
+<section id="panel" hidden>
+  <header class="toolbar">
+    <div class="toolbar-title">
+      <div class="title-row"><h2>附件概览</h2><span id="panel-mode" class="mode-badge" hidden></span></div>
+      <p id="stamp"></p>
+    </div>
+    <div id="source" class="devices" role="group" aria-label="统计设备"></div>
+  </header>
+  <div id="cloud-banner" class="cloud-banner" hidden></div>
+  <div id="metrics"></div>
+  <aside class="card" id="distribution" hidden>
+    <header>
+      <div class="heading">
+        <span class="icon"><svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96 12 12.01l8.73-5.05M12 22.08V12"/></svg></span>
+        <div><h2>分类占用分布</h2><p id="dist-sub">按本机占用从高到低排序</p></div>
+      </div>
+      <span id="dist-total" class="muted"></span>
+    </header>
+    <div id="stack-bar" class="stack-bar" aria-hidden="true"></div>
+    <div id="categories"></div>
+  </aside>
+  <aside class="card" id="unlinked-card" hidden>
+    <header class="browser-head">
+      <div class="heading">
+        <span class="icon purple"><svg viewBox="0 0 24 24"><path d="M21 10 11 20a6 6 0 0 1-8-9l10-9a4 4 0 0 1 6 6L9 17a2 2 0 0 1-3-3l9-9"/></svg></span>
+        <div><h2>附件列表</h2><p id="unlinked-sub">点击附件即可在线预览（图片、视频、音频、PDF），支持勾选删除</p></div>
+      </div>
+      <div class="browser-actions">
+        <span id="unlinked-count" class="muted"></span>
+        <button type="button" id="batch-delete" class="danger-btn" hidden>删除所选</button>
+      </div>
+    </header>
+    <div class="browser-toolbar">
+      <div id="browser-filters" class="filter-pills" role="group" aria-label="附件筛选"></div>
+      <input type="search" id="browser-search" class="browser-search" placeholder="搜索文件名或路径…">
+    </div>
+    <div id="unlinked-list"></div>
+  </aside>
+  <p id="panel-error" role="alert"></p>
+</section>
+<main hidden>
+  <aside class="card" id="device-policy" hidden>
+    <header>
+      <div class="heading">
+        <span class="icon"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="15" height="12" rx="2"/><path d="M6 20h6m-3-4v4"/><rect x="14" y="9" width="8" height="12" rx="1.5" fill="var(--tint)"/><path d="M17 18h2"/></svg></span>
+        <div><h2>设备同步策略</h2><p id="policy-state"></p></div>
+      </div>
+      <div id="policy-device" class="devices" role="group" aria-label="选择设备"></div>
+    </header>
+    <form id="policy-form">
+      <div class="modes" role="radiogroup" aria-label="附件同步模式">
+        <label><input type="radio" name="sync-mode" value="full"><span>全量同步<small>下载所有附件，离线也能使用</small></span></label>
+        <label><input type="radio" name="sync-mode" value="lazy"><span>按需同步<small>打开笔记时加载嵌入的图片</small></span></label>
+        <label><input type="radio" name="sync-mode" value="manual"><span>仅手动下载<small>先同步索引，在缓存管理中下载</small></span></label>
+      </div>
+      <label class="row" id="wifi-row" hidden><span>仅在 Wi-Fi 下自动加载图片<small>无法识别网络类型时需手动下载</small></span><input type="checkbox" role="switch" id="wifi"></label>
+      <div id="cache-fields" hidden>
+        <div class="pair">
+          <label>缓存上限<span class="unit" data-unit="MB"><input type="number" aria-label="缓存上限（MB）" id="limit" required min="0" max="1000000"></span></label>
+          <label>闲置附件保留时间<span class="unit" data-unit="天"><input type="number" aria-label="闲置附件保留天数" id="days" required min="0" max="1000000"></span></label>
+        </div>
+        <p>填 0 关闭对应限制。已固定或有本地修改的附件会保留。</p>
+      </div>
+      <p id="policy-message" role="status"></p>
+      <footer><button type="button" id="cancel-policy">放弃修改</button><button class="primary" id="save-policy" disabled>保存设备策略</button></footer>
+    </form>
+  </aside>
+  <form id="rules-form" class="card">
+    <header>
+      <div class="heading"><span class="icon green"><svg viewBox="0 0 24 24"><path d="M3 7h18v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM2 3h20v4H2zm7 9h6"/></svg></span>
+        <div><h2>附件归档规则</h2><p>同一仓库的所有设备共享</p></div>
+      </div>
+      <span id="vault"></span>
+    </header>
+    <fieldset disabled>
+      <label class="row"><span>自动归档新附件<small>按类型保存新导入的附件，已有文件保持原位</small></span><input id="auto" type="checkbox" role="switch"></label>
+      <label class="row"><span>在侧栏隐藏附件目录<small>仅影响文件列表，仍可引用、搜索和同步</small></span><input id="hide" type="checkbox" role="switch"></label>
+      <div class="pair">
+        <label>附件根目录<input id="folder" required placeholder="Attachments"></label>
+        <label>文件命名<select id="mode"></select></label>
+      </div>
+      <label class="block">排除目录<textarea rows="2" placeholder="每行一个仓库相对路径，例如 Templates"></textarea></label>
+    </fieldset>
+    <div id="warning" role="alert"></div>
+    <footer><button type="button" id="reload">重新读取</button><button class="primary" id="save" disabled>保存规则</button></footer>
+  </form>
+  <aside class="card">
+    <header class="heading">
+      <span class="icon amber"><svg viewBox="0 0 24 24"><path d="M3 8h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2"/></svg></span>
+      <div><h2>归档路径预览</h2><p>以「旅行笔记」中的附件为例</p></div>
+    </header>
+    <div id="preview"></div>
+    <p class="tip">整理已有附件、查重或撤销操作，请在 Obsidian 中打开「附件管理」。</p>
+  </aside>
+</main>
+<div id="toast" role="status" hidden></div>
+<script src="index.js"></script>

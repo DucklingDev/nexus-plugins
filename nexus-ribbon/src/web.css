@@ -1,0 +1,19 @@
+:root{font:15px/1.55 system-ui,sans-serif;color:#202538;background:#f5f6fa;color-scheme:light;--panel:white;--border:#dfe3ed;--muted:#687089}
+*{box-sizing:border-box}
+body,h3,p{margin:0}
+header,header div,.card-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{max-width:888px;margin:auto;padding:24px;font-size:17px;font-weight:650}
+header b{background:#5159c5;color:white;border-radius:10px;display:grid;place-items:center;width:34px;height:34px}
+header small,footer,.card-desc{color:var(--muted);font-size:13px;font-weight:400}
+main{padding:0 12px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:18px;box-shadow:0 6px 24px #15265608}
+.card-header{padding:26px 36px;border-bottom:1px solid var(--border);margin-bottom:22px}
+.card-title{font-size:23px;margin-bottom:4px}
+.btn,.select{border:1px solid var(--border);border-radius:8px;font:inherit;color:inherit;background:var(--panel);padding:8px 12px;max-width:100%;cursor:pointer}
+.select{margin-left:auto}
+.nxr-row{padding:4px 0}
+.nxr-row input{width:18px;height:18px;margin:0 8px 0 14px;cursor:pointer}
+.nxr-bar{position:sticky;top:0;background:var(--panel);padding:12px 0;z-index:1}
+footer{text-align:center;padding:24px 12px}
+@media(max-width:600px){header{padding:16px;font-size:15px}.card-header{padding:18px}.select{margin:0}header small{font-size:11px}}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;background:#15161b;color:#eeeef5;--panel:#21232b;--border:#383c49;--muted:#adb4c8}}
