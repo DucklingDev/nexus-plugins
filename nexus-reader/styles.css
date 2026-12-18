@@ -1,11 +1,22 @@
-/* Clean immersive view: hide Obsidian default header & scrollbars */
-.workspace-leaf-content[data-type="nexus-reader-view"] .view-header {
-  display: none !important;
+/* Clean immersive view: hide Obsidian default header & reclaim its reserved top space on mobile */
+.workspace-leaf-content[data-type="nexus-reader-view"] {
+  --header-height: 0px;
 }
 
-.nr-root {
-  height: 100%;
+.workspace-leaf-content[data-type="nexus-reader-view"] .view-header {
+  display: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
   padding: 0 !important;
+  margin: 0 !important;
+}
+
+.workspace-leaf-content[data-type="nexus-reader-view"] > .view-content,
+.nr-root {
+  height: 100% !important;
+  margin-top: 0 !important;
+  padding: 0 !important;
+  top: 0 !important;
   overflow: hidden;
   background-color: var(--background-primary);
   color: var(--text-normal);
@@ -404,6 +415,8 @@
 
 .nr-epub-article {
   height: 100%;
+  margin: 0 !important;
+  padding: 0 !important;
   column-fill: auto;
   color: var(--text-normal);
   word-break: break-word;
@@ -762,20 +775,35 @@
 
 /* --- Mobile & iPad Responsive --- */
 .nr-root.is-mobile .nr-shelf-shell {
-  padding: 14px 14px 36px;
+  padding: 8px 16px 88px;
+}
+
+.nr-root.is-mobile .nr-shelf-header {
+  margin-bottom: 12px;
 }
 
 .nr-root.is-mobile .nr-search-input {
-  width: 136px;
+  width: 138px;
+  height: 32px;
+  border-radius: 99px;
+  padding: 0 12px;
+}
+
+.nr-root.is-mobile .nr-filter-bar {
+  margin-bottom: 14px;
 }
 
 .nr-root.is-mobile .nr-book-grid {
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 14px;
 }
 
 .nr-root.is-mobile .nr-reader-stage {
-  padding: 12px 12px 24px;
+  padding: 8px 14px 20px;
+}
+
+.nr-root.is-mobile .nr-reader-stage.is-epub-paginated {
+  padding: 8px 18px 6px !important;
 }
 
 .nr-root.is-mobile .nr-drawer {
