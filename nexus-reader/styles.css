@@ -487,30 +487,70 @@
   color: var(--text-muted);
 }
 
+.nr-toc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 2px 4px;
+  transition: background-color 0.12s ease;
+}
+
+.nr-toc-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.nr-toc-row.is-active {
+  background: var(--background-primary);
+}
+
+.nr-toc-row.is-hidden-ch .nr-toc-item {
+  opacity: 0.48;
+  text-decoration: line-through;
+}
+
 .nr-toc-item {
-  width: 100%;
-  text-align: left;
-  padding: 7px 10px;
-  border-radius: 7px;
-  border: none;
-  background: transparent;
-  color: var(--text-normal);
-  font-size: 13px;
+  flex: 1;
+  min-width: 0;
+  width: auto !important;
+  height: auto !important;
+  justify-content: flex-start !important;
+  text-align: left !important;
+  padding: 7px 8px !important;
+  border-radius: 7px !important;
+  border: none !important;
+  background: transparent !important;
+  color: var(--text-normal) !important;
+  font-size: 13.5px;
+  font-weight: 450;
   cursor: pointer;
-  box-shadow: none;
+  box-shadow: none !important;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.nr-toc-item:hover {
-  background: var(--background-modifier-hover);
+.nr-toc-row.is-active .nr-toc-item {
+  color: var(--interactive-accent) !important;
+  font-weight: 650;
 }
 
-.nr-toc-item.is-active {
-  background: var(--background-primary);
-  color: var(--interactive-accent);
-  font-weight: 600;
+.nr-toc-toggle {
+  flex-shrink: 0;
+  height: 24px !important;
+  padding: 0 9px !important;
+  border-radius: 6px !important;
+  font-size: 11.5px !important;
+  background: var(--background-primary) !important;
+  border: 1px solid var(--background-modifier-border) !important;
+  color: var(--text-muted) !important;
+  box-shadow: none !important;
+  cursor: pointer;
+}
+
+.nr-toc-toggle.is-restore {
+  color: var(--interactive-accent) !important;
+  border-color: var(--interactive-accent) !important;
 }
 
 .nr-note-card {

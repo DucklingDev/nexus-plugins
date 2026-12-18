@@ -182,7 +182,7 @@ export class ReaderService {
     this.emitData();
   }
 
-  private async pushToSdk(key: string, value: BookProgress | BookAnnotation): Promise<void> {
+  private async pushToSdk(key: string, value: BookCategory | BookMeta | BookProgress | BookAnnotation): Promise<void> {
     if (!this.sdk) this.tryAttachSdk();
     if (!this.sdk) return;
     try {
@@ -391,6 +391,37 @@ export class ReaderService {
 
   getBookMeta(bookPath: string): BookMeta | null {
     return this.metaMap.get(bookIdFromPath(bookPath)) ?? null;
+  }
+
+  getHiddenChapterHrefs(bookPath: string): string[] {
+    const raw = this.getBookMeta(bookPath)?.hiddenChapterHrefs;
+    return Array.isArray(raw) ? raw.filter((h): h is string => typeof h === "string") : [];
+  }
+
+  async toggleChapterHidden(bookPath: string, chapterHref: string): Promise<string[]> {
+    const id = bookIdFromPath(bookPath);
+    const existing = this.metaMap.get(id);
+    const current = new Set(this.getHiddenChapterHrefs(bookPath));
+    if (current.has(chapterHref)) {
+      current.delete(chapterHref);
+    } else {
+      current.add(chapterHref);
+    }
+    const nextHidden = Array.from(current);
+    const updated: BookMeta = {
+      id,
+      bookPath,
+      title: existing?.title ?? bookTitleFromPath(bookPath),
+      coverPath: existing?.coverPath ?? "",
+      categoryId: existing?.categoryId ?? "",
+      hiddenChapterHrefs: nextHidden,
+      updatedAt: nextTimestamp(existing?.updatedAt)
+    };
+    this.metaMap.set(id, updated);
+    await this.persistLocal();
+    this.emitData();
+    await this.pushToSdk(metaStorageKey(id), updated);
+    return nextHidden;
   }
 
   // --- Bookshelf Assembly ---

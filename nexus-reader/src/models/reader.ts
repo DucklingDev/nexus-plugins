@@ -71,6 +71,7 @@ export interface BookMeta {
   title: string;
   coverPath: string;
   categoryId: string;
+  hiddenChapterHrefs?: string[];
   updatedAt: number;
 }
 

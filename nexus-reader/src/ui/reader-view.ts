@@ -55,6 +55,7 @@ export class NexusReaderView extends ItemView {
   private activeBook: BookShelfEntry | null = null;
   private showAnnotations = false;
   private showToc = false;
+  private manageToc = false;
 
   // Cover blob cache for custom book covers
   private readonly coverBlobCache = new Map<string, string>();
@@ -117,8 +118,9 @@ export class NexusReaderView extends ItemView {
     this.unsubData = this.service.subscribe(() => {
       if (this.mode === "shelf") {
         void this.renderShelf();
-      } else if (this.showAnnotations) {
-        this.renderAnnotationsDrawer();
+      } else {
+        if (this.showAnnotations) this.renderAnnotationsDrawer();
+        if (this.showToc) this.renderTocDrawer();
       }
     });
     this.unsubStatus = this.service.subscribeStatus(() => {
@@ -347,6 +349,7 @@ export class NexusReaderView extends ItemView {
     this.mode = "reader";
     this.showAnnotations = false;
     this.showToc = false;
+    this.manageToc = false;
 
     const root = this.contentEl;
     root.empty();
@@ -725,22 +728,67 @@ export class NexusReaderView extends ItemView {
 
   private renderTocDrawer(): void {
     const tocEl = this.contentEl.querySelector<HTMLDivElement>(".nr-toc-drawer");
-    if (!tocEl || !this.epubBook) return;
+    if (!tocEl || !this.epubBook || !this.activeBook) return;
     tocEl.empty();
-    tocEl.createDiv({ cls: "nr-drawer-title", text: `目录 (${this.epubBook.chapters.length})` });
+
+    const hiddenSet = new Set(this.service.getHiddenChapterHrefs(this.activeBook.path));
+    const visibleChapters = this.epubBook.chapters.filter((ch) => !hiddenSet.has(ch.href));
+    const chaptersToShow = this.manageToc ? this.epubBook.chapters : visibleChapters;
+
+    const head = tocEl.createDiv({ cls: "nr-drawer-head" });
+    head.createDiv({
+      cls: "nr-drawer-title",
+      text: this.manageToc
+        ? `管理目录 (${visibleChapters.length}/${this.epubBook.chapters.length})`
+        : `目录 (${visibleChapters.length})`
+    });
+
+    const toggleManageBtn = head.createEl("button", {
+      cls: "nr-mini-btn",
+      attr: { type: "button" },
+      text: this.manageToc ? "完成" : "管理"
+    });
+    toggleManageBtn.addEventListener("click", () => {
+      this.manageToc = !this.manageToc;
+      this.renderTocDrawer();
+    });
+
     const list = tocEl.createDiv({ cls: "nr-drawer-list" });
-    for (const ch of this.epubBook.chapters) {
-      const btn = list.createEl("button", {
-        cls: `nr-toc-item${ch.index === this.epubChapterIndex ? " is-active" : ""}`,
+    if (chaptersToShow.length === 0) {
+      list.createDiv({ cls: "nr-drawer-empty", text: "目录章节已全部隐藏，点击右上角「管理」可恢复显示" });
+      return;
+    }
+
+    for (const ch of chaptersToShow) {
+      const isHidden = hiddenSet.has(ch.href);
+      const row = list.createDiv({
+        cls: `nr-toc-row${ch.index === this.epubChapterIndex ? " is-active" : ""}${isHidden ? " is-hidden-ch" : ""}`
+      });
+
+      const btn = row.createEl("button", {
+        cls: "nr-toc-item",
         attr: { type: "button" },
         text: ch.title
       });
       btn.addEventListener("click", () => {
         this.epubChapterIndex = ch.index;
         this.showToc = false;
+        this.manageToc = false;
         this.syncDrawers();
         this.renderCurrentEpubChapter(0);
       });
+
+      if (this.manageToc) {
+        const hideBtn = row.createEl("button", {
+          cls: `nr-toc-toggle${isHidden ? " is-restore" : ""}`,
+          attr: { type: "button" },
+          text: isHidden ? "显示" : "隐藏"
+        });
+        hideBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void this.service.toggleChapterHidden(this.activeBook!.path, ch.href);
+        });
+      }
     }
   }
 
