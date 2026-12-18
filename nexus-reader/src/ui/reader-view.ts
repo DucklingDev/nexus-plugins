@@ -386,12 +386,14 @@ export class NexusReaderView extends ItemView {
         await this.renderCurrentPdfPage();
       } else {
         this.epubBook = parseEpubBytes(data, book.title);
-        this.epubChapterIndex = Math.max(
+        const rawStartIdx = Math.max(
           0,
           Math.min(savedProgress?.locationIndex ?? 0, this.epubBook.chapters.length - 1)
         );
+        const startIdx = this.ensureVisibleChapterIndex(rawStartIdx);
+        this.epubChapterIndex = startIdx;
         this.buildReaderShell();
-        this.renderCurrentEpubChapter(savedProgress?.scrollRatio ?? 0);
+        this.renderCurrentEpubChapter(startIdx === rawStartIdx ? (savedProgress?.scrollRatio ?? 0) : 0);
       }
     } catch (err) {
       loading.setText(`打开失败：${String(err)}`);
@@ -575,11 +577,39 @@ export class NexusReaderView extends ItemView {
     bottom?.toggleClass("is-chrome-hidden", !visible);
   }
 
+  private getHiddenChapterSet(): Set<string> {
+    if (!this.activeBook) return new Set();
+    return new Set(this.service.getHiddenChapterHrefs(this.activeBook.path));
+  }
+
+  private ensureVisibleChapterIndex(preferredIndex: number): number {
+    if (!this.epubBook) return 0;
+    const hidden = this.getHiddenChapterSet();
+    const cur = this.epubBook.chapters[preferredIndex];
+    if (cur && !hidden.has(cur.href)) return preferredIndex;
+    const forward = this.findAdjacentVisibleChapter(preferredIndex, 1);
+    if (forward !== null) return forward;
+    const backward = this.findAdjacentVisibleChapter(preferredIndex, -1);
+    return backward ?? preferredIndex;
+  }
+
+  private findAdjacentVisibleChapter(fromIndex: number, delta: -1 | 1): number | null {
+    if (!this.epubBook) return null;
+    const hidden = this.getHiddenChapterSet();
+    let idx = fromIndex + delta;
+    while (idx >= 0 && idx < this.epubBook.chapters.length) {
+      const ch = this.epubBook.chapters[idx];
+      if (ch && !hidden.has(ch.href)) return idx;
+      idx += delta;
+    }
+    return null;
+  }
+
   /**
    * True horizontal page turning (Fanqie Novel / Apple Books style):
    * - For PDF: turns directly to prev/next page.
    * - For EPUB: turns horizontally across CSS multi-column pages inside the chapter;
-   *   at chapter boundaries seamlessly flips to prev/next chapter.
+   *   at chapter boundaries seamlessly flips to prev/next visible (non-hidden) chapter.
    */
   private async turnPage(delta: -1 | 1): Promise<void> {
     if (!this.activeBook) return;
@@ -594,22 +624,28 @@ export class NexusReaderView extends ItemView {
         this.epubPageIndex++;
         this.applyEpubPageTransform(true);
         this.saveEpubProgress();
-      } else if (this.epubChapterIndex < this.epubBook.chapters.length - 1) {
-        this.epubChapterIndex++;
-        this.renderCurrentEpubChapter(0);
       } else {
-        new Notice("已经是最后一页了");
+        const nextIdx = this.findAdjacentVisibleChapter(this.epubChapterIndex, 1);
+        if (nextIdx !== null) {
+          this.epubChapterIndex = nextIdx;
+          this.renderCurrentEpubChapter(0);
+        } else {
+          new Notice("已经是最后一页了");
+        }
       }
     } else {
       if (this.epubPageIndex > 0) {
         this.epubPageIndex--;
         this.applyEpubPageTransform(true);
         this.saveEpubProgress();
-      } else if (this.epubChapterIndex > 0) {
-        this.epubChapterIndex--;
-        this.renderCurrentEpubChapter(1);
       } else {
-        new Notice("已经是第一页了");
+        const prevIdx = this.findAdjacentVisibleChapter(this.epubChapterIndex, -1);
+        if (prevIdx !== null) {
+          this.epubChapterIndex = prevIdx;
+          this.renderCurrentEpubChapter(1);
+        } else {
+          new Notice("已经是第一页了");
+        }
       }
     }
   }
@@ -640,8 +676,8 @@ export class NexusReaderView extends ItemView {
       this.pdfPage = next;
       await this.renderCurrentPdfPage();
     } else if (this.activeBook.format === "epub" && this.epubBook) {
-      const next = Math.max(0, Math.min(this.epubBook.chapters.length - 1, this.epubChapterIndex + delta));
-      if (next === this.epubChapterIndex) return;
+      const next = this.findAdjacentVisibleChapter(this.epubChapterIndex, delta > 0 ? 1 : -1);
+      if (next === null) return;
       this.epubChapterIndex = next;
       this.renderCurrentEpubChapter(0);
     }
