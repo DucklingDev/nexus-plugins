@@ -76,6 +76,7 @@ export class NexusReaderView extends ItemView {
   private epubPageStride = 0;
   private epubBlobUrls: string[] = [];
   private epubResizeObserver: ResizeObserver | null = null;
+  private lastSyncedProgressAt = 0;
 
   private unsubData: (() => void) | null = null;
   private unsubStatus: (() => void) | null = null;
@@ -124,6 +125,7 @@ export class NexusReaderView extends ItemView {
       if (this.mode === "shelf") {
         void this.renderShelf();
       } else {
+        this.applyRemoteProgressIfNeeded();
         if (this.showAnnotations) this.renderAnnotationsDrawer();
         if (this.showToc) this.renderTocDrawer();
       }
@@ -376,6 +378,7 @@ export class NexusReaderView extends ItemView {
 
       const data = await this.app.vault.adapter.readBinary(book.path);
       const savedProgress = this.service.getProgress(book.path);
+      this.lastSyncedProgressAt = savedProgress?.updatedAt ?? 0;
 
       if (book.format === "pdf") {
         const pdfjsLib = await loadPdfJs();
@@ -383,7 +386,7 @@ export class NexusReaderView extends ItemView {
         this.pdfDoc = (await loadingTask.promise) as PdfDocLike;
         this.pdfPage = Math.max(1, Math.min(savedProgress?.locationIndex || 1, this.pdfDoc.numPages));
         this.buildReaderShell();
-        await this.renderCurrentPdfPage();
+        await this.renderCurrentPdfPage(false);
       } else {
         this.epubBook = parseEpubBytes(data, book.title);
         const rawStartIdx = Math.max(
@@ -393,7 +396,7 @@ export class NexusReaderView extends ItemView {
         const startIdx = this.ensureVisibleChapterIndex(rawStartIdx);
         this.epubChapterIndex = startIdx;
         this.buildReaderShell();
-        this.renderCurrentEpubChapter(startIdx === rawStartIdx ? (savedProgress?.scrollRatio ?? 0) : 0);
+        this.renderCurrentEpubChapter(startIdx === rawStartIdx ? (savedProgress?.scrollRatio ?? 0) : 0, false);
       }
     } catch (err) {
       loading.setText(`打开失败：${String(err)}`);
@@ -683,7 +686,7 @@ export class NexusReaderView extends ItemView {
     }
   }
 
-  private async renderCurrentPdfPage(): Promise<void> {
+  private async renderCurrentPdfPage(shouldSave = true): Promise<void> {
     if (!this.pdfDoc || !this.activeBook) return;
     const token = ++this.pdfRenderToken;
     const stage = this.contentEl.querySelector<HTMLDivElement>(".nr-reader-stage");
@@ -720,16 +723,22 @@ export class NexusReaderView extends ItemView {
     await page.render({ canvasContext: ctx, viewport }).promise;
     if (token !== this.pdfRenderToken) return;
 
-    void this.service.saveProgress({
-      bookPath: this.activeBook.path,
-      title: this.activeBook.title,
-      format: "pdf",
-      locationIndex: this.pdfPage,
-      totalUnits: this.pdfDoc.numPages
-    });
+    if (shouldSave) {
+      void this.service
+        .saveProgress({
+          bookPath: this.activeBook.path,
+          title: this.activeBook.title,
+          format: "pdf",
+          locationIndex: this.pdfPage,
+          totalUnits: this.pdfDoc.numPages
+        })
+        .then((saved) => {
+          this.lastSyncedProgressAt = Math.max(this.lastSyncedProgressAt, saved.updatedAt);
+        });
+    }
   }
 
-  private renderCurrentEpubChapter(initialRatio: number): void {
+  private renderCurrentEpubChapter(initialRatio: number, shouldSave = true): void {
     if (!this.epubBook || !this.activeBook) return;
     const chapter = this.epubBook.chapters[this.epubChapterIndex];
     if (!chapter) return;
@@ -831,7 +840,9 @@ export class NexusReaderView extends ItemView {
 
     window.requestAnimationFrame(() => {
       this.layoutEpubColumns(initialRatio);
-      this.saveEpubProgress();
+      if (shouldSave) {
+        this.saveEpubProgress();
+      }
     });
 
     if (typeof ResizeObserver !== "undefined") {
@@ -899,14 +910,56 @@ export class NexusReaderView extends ItemView {
   private saveEpubProgress(): void {
     if (!this.activeBook || !this.epubBook) return;
     const ratio = this.epubTotalPages > 1 ? this.epubPageIndex / (this.epubTotalPages - 1) : 0;
-    void this.service.saveProgress({
-      bookPath: this.activeBook.path,
-      title: this.epubBook.title || this.activeBook.title,
-      format: "epub",
-      locationIndex: this.epubChapterIndex,
-      totalUnits: this.epubBook.chapters.length,
-      scrollRatio: ratio
-    });
+    void this.service
+      .saveProgress({
+        bookPath: this.activeBook.path,
+        title: this.epubBook.title || this.activeBook.title,
+        format: "epub",
+        locationIndex: this.epubChapterIndex,
+        totalUnits: this.epubBook.chapters.length,
+        scrollRatio: ratio
+      })
+      .then((saved) => {
+        this.lastSyncedProgressAt = Math.max(this.lastSyncedProgressAt, saved.updatedAt);
+      });
+  }
+
+  /**
+   * Live cross-device follow: when another device turns pages in the same open book,
+   * automatically jump/flip to the exact page or chapter position without echoing back.
+   */
+  private applyRemoteProgressIfNeeded(): void {
+    if (this.mode !== "reader" || !this.activeBook) return;
+    const remote = this.service.getProgress(this.activeBook.path);
+    if (!remote || remote.updatedAt <= this.lastSyncedProgressAt) return;
+    this.lastSyncedProgressAt = remote.updatedAt;
+
+    if (this.activeBook.format === "pdf" && this.pdfDoc) {
+      const targetPage = Math.max(1, Math.min(remote.locationIndex || 1, this.pdfDoc.numPages));
+      if (targetPage !== this.pdfPage) {
+        this.pdfPage = targetPage;
+        void this.renderCurrentPdfPage(false);
+      }
+      return;
+    }
+
+    if (this.activeBook.format === "epub" && this.epubBook) {
+      const targetChapter = Math.max(0, Math.min(remote.locationIndex ?? 0, this.epubBook.chapters.length - 1));
+      const targetRatio = Math.max(0, Math.min(1, remote.scrollRatio ?? 0));
+      if (targetChapter !== this.epubChapterIndex) {
+        this.epubChapterIndex = targetChapter;
+        this.renderCurrentEpubChapter(targetRatio, false);
+      } else {
+        const targetPage = Math.min(
+          this.epubTotalPages - 1,
+          Math.max(0, Math.round(targetRatio * Math.max(0, this.epubTotalPages - 1)))
+        );
+        if (targetPage !== this.epubPageIndex) {
+          this.epubPageIndex = targetPage;
+          this.applyEpubPageTransform(true);
+        }
+      }
+    }
   }
 
   // =========================================================
