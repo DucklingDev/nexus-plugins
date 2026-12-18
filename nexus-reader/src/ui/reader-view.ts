@@ -859,12 +859,28 @@ export class NexusReaderView extends ItemView {
         node.classList.add("nr-epub-footnote-hidden");
       });
 
-    // Resolve embedded EPUB images to Blob URLs & classify inline icons vs block illustrations
-    parsedDom.body.querySelectorAll("img, image").forEach((el) => {
+    // Revoke previous chapter's image Blob URLs to keep mobile RAM low on illustrated books
+    for (const url of this.epubBlobUrls) {
+      URL.revokeObjectURL(url);
+    }
+    this.epubBlobUrls = [];
+
+    // Resolve embedded EPUB images lazily (only decompress images referenced by THIS chapter)
+    const imgElements = Array.from(parsedDom.body.querySelectorAll("img, image"));
+    const neededImagePaths = new Set<string>();
+    for (const el of imgElements) {
+      const rawSrc = el.getAttribute("src") || el.getAttribute("xlink:href") || el.getAttribute("href");
+      if (rawSrc && !rawSrc.startsWith("http") && !rawSrc.startsWith("data:")) {
+        neededImagePaths.add(resolveRelativePath(chapterDir, rawSrc));
+      }
+    }
+    const chapterImages = this.epubBook.extractResources(neededImagePaths);
+
+    imgElements.forEach((el) => {
       const rawSrc = el.getAttribute("src") || el.getAttribute("xlink:href") || el.getAttribute("href");
       if (rawSrc && !rawSrc.startsWith("http") && !rawSrc.startsWith("data:")) {
         const zipPath = resolveRelativePath(chapterDir, rawSrc);
-        const bytes = this.epubBook?.files[zipPath];
+        const bytes = chapterImages[zipPath];
         if (bytes) {
           const copy = new Uint8Array(bytes.byteLength);
           copy.set(bytes);

@@ -13,8 +13,8 @@ export interface ParsedEpubBook {
   title: string;
   author: string;
   chapters: EpubChapter[];
-  /** Raw files inside zip keyed by normalized relative path */
-  files: Record<string, Uint8Array>;
+  /** On-demand extraction of binary resources (images) for the currently visible chapter */
+  extractResources(paths: Iterable<string>): Record<string, Uint8Array>;
   opfDir: string;
 }
 
@@ -173,7 +173,12 @@ function extractChapterContent(
 }
 
 export function parseEpubBytes(buffer: ArrayBuffer, fallbackTitle = "未命名电子书"): ParsedEpubBook {
-  const rawFiles = unzipSync(new Uint8Array(buffer));
+  const zipBytes = new Uint8Array(buffer);
+  // Only decompress text/markup/CSS upfront — skip heavy embedded images/fonts until a chapter actually needs them
+  // so 40MB+ illustrated EPUBs open instantly without mobile WebView OOM crashes.
+  const rawFiles = unzipSync(zipBytes, {
+    filter: (file) => /\.(xml|opf|ncx|x?html?|css)$/i.test(file.name)
+  });
   const files: Record<string, Uint8Array> = {};
   for (const [k, v] of Object.entries(rawFiles)) {
     files[normalizeZipPath(k)] = v;
@@ -264,7 +269,23 @@ export function parseEpubBytes(buffer: ArrayBuffer, fallbackTitle = "未命名�
     throw new Error("未能从 EPUB 中解析出可阅读的章节");
   }
 
-  return { title, author, chapters, files, opfDir };
+  const extractResources = (paths: Iterable<string>): Record<string, Uint8Array> => {
+    const wanted = new Set<string>();
+    for (const p of paths) {
+      if (p) wanted.add(normalizeZipPath(p));
+    }
+    if (wanted.size === 0) return {};
+    const extracted = unzipSync(zipBytes, {
+      filter: (file) => wanted.has(normalizeZipPath(file.name))
+    });
+    const out: Record<string, Uint8Array> = {};
+    for (const [k, v] of Object.entries(extracted)) {
+      out[normalizeZipPath(k)] = v;
+    }
+    return out;
+  };
+
+  return { title, author, chapters, extractResources, opfDir };
 }
 
 export interface ExtractedEpubCover {
