@@ -1,9 +1,17 @@
 {
   "id": "nexus-reader",
   "name": "Nexus Reader",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minAppVersion": "1.6.0",
   "description": "Cross-device PDF & EPUB bookshelf, reader, progress sync, bookmarks, and reading notes exporter for Obsidian.",
   "author": "Nexus",
-  "isDesktopOnly": false
+  "isDesktopOnly": false,
+  "nexus": {
+    "console": {
+      "enabled": true,
+      "title": "书架管理",
+      "icon": "book-open",
+      "entry": "console/index.html"
+    }
+  }
 }

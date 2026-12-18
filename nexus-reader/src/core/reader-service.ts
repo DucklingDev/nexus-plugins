@@ -1,7 +1,9 @@
 import {
   type AnnotationColor,
   type BookAnnotation,
+  type BookCategory,
   type BookFormat,
+  type BookMeta,
   type BookProgress,
   type BookShelfEntry,
   DEFAULT_READER_SETTINGS,
@@ -12,10 +14,14 @@ import {
   annotationStorageKey,
   bookIdFromPath,
   bookTitleFromPath,
+  categoryStorageKey,
   createUuid,
   detectBookFormat,
   isBookAnnotation,
+  isBookCategory,
+  isBookMeta,
   isBookProgress,
+  metaStorageKey,
   nextTimestamp,
   progressStorageKey
 } from "../models/reader";
@@ -52,6 +58,8 @@ export type ReaderSyncStatus = "synced" | "connecting" | "local";
 
 export class ReaderService {
   settings: ReaderSettings = { ...DEFAULT_READER_SETTINGS };
+  private categoryMap = new Map<string, BookCategory>();
+  private metaMap = new Map<string, BookMeta>();
   private progressMap = new Map<string, BookProgress>();
   private annotationMap = new Map<string, BookAnnotation>();
   private dataListeners = new Set<() => void>();
@@ -73,6 +81,12 @@ export class ReaderService {
     const saved = await this.localStore.load();
     if (saved) {
       this.settings = { ...DEFAULT_READER_SETTINGS, ...(saved.settings ?? {}) };
+      for (const c of Object.values(saved.categories ?? {})) {
+        if (isBookCategory(c)) this.categoryMap.set(c.id, c);
+      }
+      for (const m of Object.values(saved.metas ?? {})) {
+        if (isBookMeta(m)) this.metaMap.set(m.id, m);
+      }
       for (const p of Object.values(saved.progress ?? {})) {
         if (isBookProgress(p)) this.progressMap.set(p.id, p);
       }
@@ -155,6 +169,8 @@ export class ReaderService {
     await this.localStore.save({
       schemaVersion: READER_SCHEMA_VERSION,
       settings: this.settings,
+      categories: Object.fromEntries(this.categoryMap.entries()),
+      metas: Object.fromEntries(this.metaMap.entries()),
       progress: Object.fromEntries(this.progressMap.entries()),
       annotations: Object.fromEntries(this.annotationMap.entries())
     });
@@ -184,12 +200,32 @@ export class ReaderService {
     if (!silent) this.refreshStatus();
     try {
       const remote = await this.sdk.storage.list(READER_NAMESPACE);
+      const remoteCatIds = new Set<string>();
+      const remoteMetaIds = new Set<string>();
       const remoteProgIds = new Set<string>();
       const remoteNoteIds = new Set<string>();
       let changed = false;
 
       for (const entry of remote) {
-        if (entry.key.startsWith("prog-") && isBookProgress(entry.value)) {
+        if (entry.key.startsWith("cat-") && isBookCategory(entry.value)) {
+          remoteCatIds.add(entry.value.id);
+          const local = this.categoryMap.get(entry.value.id);
+          if (!local || entry.value.updatedAt > local.updatedAt) {
+            this.categoryMap.set(entry.value.id, entry.value);
+            changed = true;
+          } else if (local.updatedAt > entry.value.updatedAt) {
+            await this.sdk.storage.set(READER_NAMESPACE, categoryStorageKey(local.id), local);
+          }
+        } else if (entry.key.startsWith("meta-") && isBookMeta(entry.value)) {
+          remoteMetaIds.add(entry.value.id);
+          const local = this.metaMap.get(entry.value.id);
+          if (!local || entry.value.updatedAt > local.updatedAt) {
+            this.metaMap.set(entry.value.id, entry.value);
+            changed = true;
+          } else if (local.updatedAt > entry.value.updatedAt) {
+            await this.sdk.storage.set(READER_NAMESPACE, metaStorageKey(local.id), local);
+          }
+        } else if (entry.key.startsWith("prog-") && isBookProgress(entry.value)) {
           remoteProgIds.add(entry.value.id);
           const local = this.progressMap.get(entry.value.id);
           if (!local || entry.value.updatedAt > local.updatedAt) {
@@ -207,6 +243,17 @@ export class ReaderService {
           } else if (local.updatedAt > entry.value.updatedAt) {
             await this.sdk.storage.set(READER_NAMESPACE, annotationStorageKey(local.id), local);
           }
+        }
+      }
+
+      for (const c of this.categoryMap.values()) {
+        if (!remoteCatIds.has(c.id)) {
+          await this.sdk.storage.set(READER_NAMESPACE, categoryStorageKey(c.id), c);
+        }
+      }
+      for (const m of this.metaMap.values()) {
+        if (!remoteMetaIds.has(m.id)) {
+          await this.sdk.storage.set(READER_NAMESPACE, metaStorageKey(m.id), m);
         }
       }
 
@@ -334,6 +381,18 @@ export class ReaderService {
     await this.pushToSdk(annotationStorageKey(id), deleted);
   }
 
+  // --- Categories & Book Metadata ---
+
+  getActiveCategories(): BookCategory[] {
+    return Array.from(this.categoryMap.values())
+      .filter((c) => c.deletedAt === null)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt);
+  }
+
+  getBookMeta(bookPath: string): BookMeta | null {
+    return this.metaMap.get(bookIdFromPath(bookPath)) ?? null;
+  }
+
   // --- Bookshelf Assembly ---
 
   async buildShelf(localFiles: VaultBookFile[]): Promise<BookShelfEntry[]> {
@@ -344,24 +403,34 @@ export class ReaderService {
       return !folderPrefix || p.startsWith(`${folderPrefix}/`);
     };
 
+    const catById = new Map(this.getActiveCategories().map((c) => [c.id, c]));
     const byPath = new Map<string, BookShelfEntry>();
+
+    const makeEntry = (path: string, format: BookFormat, size: number, mtime: number, cloudOnly: boolean): BookShelfEntry => {
+      const id = bookIdFromPath(path);
+      const progress = this.progressMap.get(id) ?? null;
+      const meta = this.metaMap.get(id) ?? null;
+      const cat = meta?.categoryId ? catById.get(meta.categoryId) ?? null : null;
+      return {
+        id,
+        path,
+        title: (meta?.title || "").trim() || progress?.title || bookTitleFromPath(path),
+        format,
+        size,
+        mtime,
+        cloudOnly,
+        coverPath: (meta?.coverPath || "").trim(),
+        categoryId: cat?.id ?? "",
+        categoryName: cat?.name ?? "",
+        progress,
+        annotationCount: this.listAnnotations(path).length
+      };
+    };
 
     for (const f of localFiles) {
       const format = detectBookFormat(f.path);
       if (!format || !allowPath(f.path)) continue;
-      const id = bookIdFromPath(f.path);
-      const progress = this.progressMap.get(id) ?? null;
-      byPath.set(f.path, {
-        id,
-        path: f.path,
-        title: progress?.title || bookTitleFromPath(f.path),
-        format,
-        size: f.size,
-        mtime: f.mtime,
-        cloudOnly: false,
-        progress,
-        annotationCount: this.listAnnotations(f.path).length
-      });
+      byPath.set(f.path, makeEntry(f.path, format, f.size, f.mtime, false));
     }
 
     // Merge deferred cloud-only books from Nexus Sync fileCache so they show up on mobile bookshelf
@@ -372,19 +441,7 @@ export class ReaderService {
           if (!c.deferred || byPath.has(c.path)) continue;
           const format = detectBookFormat(c.path);
           if (!format || !allowPath(c.path)) continue;
-          const id = bookIdFromPath(c.path);
-          const progress = this.progressMap.get(id) ?? null;
-          byPath.set(c.path, {
-            id,
-            path: c.path,
-            title: progress?.title || bookTitleFromPath(c.path),
-            format,
-            size: c.size,
-            mtime: 0,
-            cloudOnly: true,
-            progress,
-            annotationCount: this.listAnnotations(c.path).length
-          });
+          byPath.set(c.path, makeEntry(c.path, format, c.size, 0, true));
         }
       } catch {
         // Ignore cache list errors

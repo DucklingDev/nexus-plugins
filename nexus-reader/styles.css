@@ -159,16 +159,30 @@
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
 }
 
+.nr-book-cover-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nr-book-cover.has-cover-img .nr-book-cover-title {
+  display: none;
+}
+
 .nr-book-badge {
   position: absolute;
   top: 10px;
   left: 10px;
+  z-index: 2;
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
   padding: 2px 7px;
   border-radius: 6px;
-  background: rgba(0, 0, 0, 0.34);
+  background: rgba(0, 0, 0, 0.42);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
 }
@@ -177,14 +191,17 @@
   position: absolute;
   top: 10px;
   right: 10px;
+  z-index: 2;
   font-size: 10.5px;
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(0, 0, 0, 0.42);
 }
 
 .nr-book-cover-title {
+  position: relative;
+  z-index: 2;
   font-size: 14.5px;
   font-weight: 700;
   line-height: 1.35;
@@ -200,6 +217,7 @@
   left: 0;
   right: 0;
   bottom: 0;
+  z-index: 2;
   height: 4px;
   background: rgba(0, 0, 0, 0.28);
 }

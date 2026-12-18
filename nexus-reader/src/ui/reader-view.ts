@@ -10,8 +10,6 @@ import { AnnotationModal } from "./annotation-modal";
 
 export const VIEW_TYPE_NEXUS_READER = "nexus-reader-view";
 
-type ShelfFilter = "all" | "reading" | "pdf" | "epub" | "finished";
-
 const COVER_PALETTES = [
   "linear-gradient(135deg, #4f46e5, #7c3aed)",
   "linear-gradient(135deg, #0284c7, #2563eb)",
@@ -52,11 +50,15 @@ interface PdfDocLike {
 
 export class NexusReaderView extends ItemView {
   private mode: "shelf" | "reader" = "shelf";
-  private shelfFilter: ShelfFilter = "all";
+  private activeCategoryId = "all";
   private shelfSearch = "";
   private activeBook: BookShelfEntry | null = null;
   private showAnnotations = false;
   private showToc = false;
+
+  // Cover blob cache for custom book covers
+  private readonly coverBlobCache = new Map<string, string>();
+  private readonly inflightCovers = new Map<string, Promise<string | null>>();
 
   // PDF runtime state
   private pdfDoc: PdfDocLike | null = null;
@@ -133,8 +135,43 @@ export class NexusReaderView extends ItemView {
     }
     this.unsubData?.();
     this.unsubStatus?.();
+    for (const url of this.coverBlobCache.values()) {
+      URL.revokeObjectURL(url);
+    }
+    this.coverBlobCache.clear();
+    this.inflightCovers.clear();
     await this.cleanupReaderResources();
     this.contentEl.empty();
+  }
+
+  private async loadCoverBlobUrl(coverPath: string): Promise<string | null> {
+    const cached = this.coverBlobCache.get(coverPath);
+    if (cached) return cached;
+    const existing = this.inflightCovers.get(coverPath);
+    if (existing) return existing;
+
+    const task = (async (): Promise<string | null> => {
+      try {
+        const exists =
+          this.app.vault.getAbstractFileByPath(coverPath) instanceof TFile ||
+          (await this.app.vault.adapter.exists(coverPath));
+        if (!exists) {
+          await this.service.ensureBookDownloaded(coverPath);
+        }
+        if (!(await this.app.vault.adapter.exists(coverPath))) return null;
+        const data = await this.app.vault.adapter.readBinary(coverPath);
+        const url = URL.createObjectURL(new Blob([data], { type: guessResourceMime(coverPath) }));
+        this.coverBlobCache.set(coverPath, url);
+        return url;
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      this.inflightCovers.delete(coverPath);
+    });
+
+    this.inflightCovers.set(coverPath, task);
+    return task;
   }
 
   private async cleanupReaderResources(): Promise<void> {
@@ -186,41 +223,25 @@ export class NexusReaderView extends ItemView {
       void this.renderShelfGrid(gridEl, emptyEl);
     });
 
-    const importInput = root.createEl("input", {
-      type: "file",
-      attr: { accept: ".pdf,.epub,application/pdf,application/epub+zip", multiple: "true", style: "display:none" }
-    });
-    importInput.addEventListener("change", async () => {
-      const files = importInput.files ? Array.from(importInput.files) : [];
-      importInput.value = "";
-      if (files.length === 0) return;
-      await this.importBookFiles(files);
-    });
+    // Category filter pills ("全部" + custom categories managed from Nexus Console)
+    const categories = this.service.getActiveCategories();
+    if (this.activeCategoryId !== "all" && !categories.some((c) => c.id === this.activeCategoryId)) {
+      this.activeCategoryId = "all";
+    }
 
-    const importBtn = actions.createEl("button", {
-      cls: "mod-cta nr-import-btn",
-      attr: { type: "button" },
-      text: "+ 导入书籍"
-    });
-    importBtn.addEventListener("click", () => importInput.click());
-
-    // Filter pills
     const filterBar = shell.createDiv({ cls: "nr-filter-bar" });
-    const filters: Array<{ id: ShelfFilter; label: string }> = [
+    const pills: Array<{ id: string; label: string }> = [
       { id: "all", label: "全部" },
-      { id: "reading", label: "在读" },
-      { id: "pdf", label: "PDF" },
-      { id: "epub", label: "EPUB" },
-      { id: "finished", label: "已读完" }
+      ...categories.map((c) => ({ id: c.id, label: c.name }))
     ];
-    for (const f of filters) {
+    for (const f of pills) {
       const btn = filterBar.createEl("button", {
-        cls: `nr-filter-pill${this.shelfFilter === f.id ? " is-active" : ""}`,
+        cls: `nr-filter-pill${this.activeCategoryId === f.id ? " is-active" : ""}`,
         attr: { type: "button" },
         text: f.label
       });
       btn.addEventListener("click", () => {
-        this.shelfFilter = f.id;
+        this.activeCategoryId = f.id;
         void this.renderShelf();
       });
     }
@@ -240,10 +261,7 @@ export class NexusReaderView extends ItemView {
     const q = this.shelfSearch.trim().toLowerCase();
     const visible = allBooks.filter((b) => {
       if (q && !b.title.toLowerCase().includes(q) && !b.path.toLowerCase().includes(q)) return false;
-      if (this.shelfFilter === "pdf") return b.format === "pdf";
-      if (this.shelfFilter === "epub") return b.format === "epub";
-      if (this.shelfFilter === "reading") return Boolean(b.progress && b.progress.percent > 0 && b.progress.percent < 100);
-      if (this.shelfFilter === "finished") return Boolean(b.progress && b.progress.percent >= 100);
+      if (this.activeCategoryId !== "all" && b.categoryId !== this.activeCategoryId) return false;
       return true;
     });
 
@@ -253,11 +271,11 @@ export class NexusReaderView extends ItemView {
       emptyEl.empty();
       emptyEl.createDiv({
         cls: "nr-empty-title",
-        text: q ? "没有找到匹配的书籍" : "书架空空如也"
+        text: q ? "没有找到匹配的书籍" : this.activeCategoryId !== "all" ? "该分类下暂无书籍" : "书架空空如也"
       });
       emptyEl.createDiv({
         cls: "nr-empty-desc",
-        text: "点击右上角「+ 导入书籍」添加 PDF 或 EPUB，自动同步到所有设备"
+        text: "请在 Nexus Console 网页后台的「书架管理」中上传 PDF / EPUB 并配置分类"
       });
       return;
     }
@@ -268,6 +286,31 @@ export class NexusReaderView extends ItemView {
 
       const cover = card.createDiv({ cls: "nr-book-cover" });
       cover.style.background = coverPaletteFor(book.title);
+      if (book.coverPath) {
+        const img = cover.createEl("img", { cls: "nr-book-cover-img" });
+        img.alt = "";
+        const cached = this.coverBlobCache.get(book.coverPath);
+        if (cached) {
+          img.src = cached;
+          cover.addClass("has-cover-img");
+        } else {
+          const f = this.app.vault.getAbstractFileByPath(book.coverPath);
+          if (f instanceof TFile) {
+            img.src = this.app.vault.getResourcePath(f);
+            cover.addClass("has-cover-img");
+          }
+          const recover = () => {
+            void this.loadCoverBlobUrl(book.coverPath).then((url) => {
+              if (!url) return;
+              img.src = url;
+              cover.addClass("has-cover-img");
+            });
+          };
+          img.addEventListener("error", recover, { once: true });
+          if (!(f instanceof TFile)) recover();
+        }
+      }
+
       cover.createSpan({ cls: "nr-book-badge", text: book.format.toUpperCase() });
       if (book.cloudOnly) {
         cover.createSpan({ cls: "nr-book-cloud", text: "云端" });
@@ -281,7 +324,9 @@ export class NexusReaderView extends ItemView {
 
       const meta = card.createDiv({ cls: "nr-book-meta" });
       meta.createDiv({ cls: "nr-book-name", text: book.title });
-      const subParts = [formatFileSize(book.size)];
+      const subParts: string[] = [];
+      if (book.categoryName) subParts.push(book.categoryName);
+      subParts.push(formatFileSize(book.size));
       if (pct > 0) subParts.push(`${pct}%`);
       if (book.annotationCount > 0) subParts.push(`${book.annotationCount} 批注`);
       meta.createDiv({ cls: "nr-book-sub", text: subParts.join(" · ") });
@@ -289,39 +334,6 @@ export class NexusReaderView extends ItemView {
       card.addEventListener("click", () => {
         void this.openBook(book);
       });
-    }
-  }
-
-  private async importBookFiles(files: File[]): Promise<void> {
-    const dir = this.service.settings.booksFolder.replace(/^\/+|\/+$/g, "") || "Nexus/Reader/Books";
-    const parts = dir.split("/");
-    let cur = "";
-    for (const p of parts) {
-      cur = cur ? `${cur}/${p}` : p;
-      if (!(await this.app.vault.adapter.exists(cur))) {
-        await this.app.vault.adapter.mkdir(cur);
-      }
-    }
-
-    let imported = 0;
-    for (const file of files) {
-      const ext = file.name.split(".").pop()?.toLowerCase();
-      if (ext !== "pdf" && ext !== "epub") continue;
-      const safeName = file.name.replace(/[\\:*?"<>|]/g, "-");
-      let target = `${dir}/${safeName}`;
-      let seq = 1;
-      while (await this.app.vault.adapter.exists(target)) {
-        const stem = safeName.replace(/\.(pdf|epub)$/i, "");
-        target = `${dir}/${stem}-${seq++}.${ext}`;
-      }
-      const data = await file.arrayBuffer();
-      await this.app.vault.adapter.writeBinary(target, data);
-      imported++;
-    }
-
-    if (imported > 0) {
-      new Notice(`已导入 ${imported} 本书籍到书架`);
-      window.setTimeout(() => void this.renderShelf(), 300);
     }
   }
 

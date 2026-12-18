@@ -55,6 +55,25 @@ export interface BookAnnotation {
   deletedAt: number | null;
 }
 
+export interface BookCategory {
+  id: string;
+  name: string;
+  order: number;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
+export interface BookMeta {
+  /** Same deterministic bookIdFromPath(bookPath) */
+  id: string;
+  bookPath: string;
+  title: string;
+  coverPath: string;
+  categoryId: string;
+  updatedAt: number;
+}
+
 export interface BookShelfEntry {
   id: string;
   path: string;
@@ -63,6 +82,9 @@ export interface BookShelfEntry {
   size: number;
   mtime: number;
   cloudOnly: boolean;
+  coverPath: string;
+  categoryId: string;
+  categoryName: string;
   progress: BookProgress | null;
   annotationCount: number;
 }
@@ -70,6 +92,8 @@ export interface BookShelfEntry {
 export interface ReaderSnapshot {
   schemaVersion: number;
   settings: ReaderSettings;
+  categories?: Record<string, BookCategory>;
+  metas?: Record<string, BookMeta>;
   progress: Record<string, BookProgress>;
   annotations: Record<string, BookAnnotation>;
 }
@@ -109,6 +133,14 @@ export function progressStorageKey(bookId: string): string {
 
 export function annotationStorageKey(id: string): string {
   return `note-${id}`;
+}
+
+export function categoryStorageKey(id: string): string {
+  return `cat-${id}`;
+}
+
+export function metaStorageKey(bookId: string): string {
+  return `meta-${bookId}`;
 }
 
 export function createUuid(): string {
@@ -151,6 +183,27 @@ export function isBookAnnotation(v: unknown): v is BookAnnotation {
     typeof o.createdAt === "number" &&
     typeof o.updatedAt === "number" &&
     (o.deletedAt === null || typeof o.deletedAt === "number")
+  );
+}
+
+export function isBookCategory(v: unknown): v is BookCategory {
+  const o = v as BookCategory;
+  return (
+    Boolean(o) &&
+    typeof o.id === "string" &&
+    typeof o.name === "string" &&
+    typeof o.updatedAt === "number" &&
+    (o.deletedAt === null || typeof o.deletedAt === "number")
+  );
+}
+
+export function isBookMeta(v: unknown): v is BookMeta {
+  const o = v as BookMeta;
+  return (
+    Boolean(o) &&
+    typeof o.id === "string" &&
+    typeof o.bookPath === "string" &&
+    typeof o.updatedAt === "number"
   );
 }
 
