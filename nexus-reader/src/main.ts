@@ -19,6 +19,12 @@ export default class NexusReaderPlugin extends Plugin {
 
     await this.service.init();
 
+    this.registerDomEvent(window, "nexus-sdk-ready" as keyof WindowEventMap, () => {
+      if (this.service.tryAttachSdk()) {
+        void this.service.syncFromSdk(true);
+      }
+    });
+
     let attempts = 0;
     this.sdkPollTimer = window.setInterval(() => {
       attempts++;

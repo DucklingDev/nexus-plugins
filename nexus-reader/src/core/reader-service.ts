@@ -40,8 +40,10 @@ export interface NexusSDKLike {
     list(namespace: string): Promise<Array<{ key: string; value: unknown }>>;
   };
   fileCache?: {
+    register?: (fn: (path: string) => boolean) => () => void;
     list(): Promise<Array<{ path: string; size: number; deferred: boolean }>>;
     download(path: string): Promise<void>;
+    release?: (paths: string[]) => Promise<string[]>;
   };
   events?: {
     on(event: string, listener: (payload: { namespace?: string; key?: string }) => void): () => void;
@@ -67,6 +69,8 @@ export class ReaderService {
   private sdk: NexusSDKLike | null = null;
   private unsubSdk: (() => void) | null = null;
   private unsubSyncComplete: (() => void) | null = null;
+  private unsubCache: (() => void) | null = null;
+  private unsubDefer: (() => void) | null = null;
   private syncStatus: ReaderSyncStatus = "local";
   private syncing = false;
   private pendingSync = false;
@@ -107,6 +111,10 @@ export class ReaderService {
     this.unsubSdk = null;
     this.unsubSyncComplete?.();
     this.unsubSyncComplete = null;
+    this.unsubCache?.();
+    this.unsubCache = null;
+    this.unsubDefer?.();
+    this.unsubDefer = null;
     this.dataListeners.clear();
     this.statusListeners.clear();
   }
@@ -147,8 +155,17 @@ export class ReaderService {
     }
     this.unsubSdk?.();
     this.unsubSyncComplete?.();
+    this.unsubCache?.();
+    this.unsubDefer?.();
     this.sdk = found;
     this.refreshStatus();
+    if (found.fileCache?.register) {
+      this.unsubDefer = found.fileCache.register((path: string) => {
+        if (!detectBookFormat(path)) return false;
+        const folderPrefix = this.settings.booksFolder.replace(/^\/+|\/+$/g, "");
+        return !folderPrefix || path.startsWith(`${folderPrefix}/`);
+      });
+    }
     if (found.events) {
       this.unsubSdk = found.events.on("storage:changed", (payload) => {
         if (payload?.namespace === READER_NAMESPACE) {
@@ -157,6 +174,9 @@ export class ReaderService {
       });
       this.unsubSyncComplete = found.events.on("sync:complete", () => {
         void this.syncFromSdk(true);
+      });
+      this.unsubCache = found.events.on("cache:changed", () => {
+        this.emitData();
       });
     }
     return true;
@@ -324,6 +344,17 @@ export class ReaderService {
     if (this.sdk?.fileCache?.download) {
       await this.sdk.fileCache.download(bookPath);
     }
+  }
+
+  async releaseLocalBook(bookPath: string): Promise<boolean> {
+    if (!this.sdk) this.tryAttachSdk();
+    if (!this.sdk?.fileCache?.release) return false;
+    const released = await this.sdk.fileCache.release([bookPath]);
+    if (released.length > 0) {
+      this.emitData();
+      return true;
+    }
+    return false;
   }
 
   // --- Progress ---

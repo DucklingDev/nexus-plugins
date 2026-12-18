@@ -1,4 +1,4 @@
-import { ItemView, Notice, Platform, TFile, type WorkspaceLeaf, loadPdfJs, setIcon } from "obsidian";
+import { ItemView, Menu, Notice, Platform, TFile, type WorkspaceLeaf, loadPdfJs, setIcon } from "obsidian";
 import { type ParsedEpubBook, parseEpubBytes, resolveRelativePath } from "../core/epub-parser";
 import type { ReaderService } from "../core/reader-service";
 import {
@@ -336,7 +336,35 @@ export class NexusReaderView extends ItemView {
 
       cover.createSpan({ cls: "nr-book-badge", text: book.format.toUpperCase() });
       if (book.cloudOnly) {
-        cover.createSpan({ cls: "nr-book-cloud", text: "云端" });
+        const cloudBadge = cover.createSpan({
+          cls: "nr-book-cloud-icon",
+          attr: { title: "仅在云端，点击阅读时自动下载" }
+        });
+        setIcon(cloudBadge, "cloud-download");
+      } else {
+        const moreBtn = cover.createEl("button", {
+          cls: "nr-book-more-btn",
+          attr: { type: "button", title: "本地缓存管理" }
+        });
+        setIcon(moreBtn, "more-horizontal");
+        moreBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const menu = new Menu();
+          menu.addItem((item) =>
+            item
+              .setTitle("移除本地缓存（仅保留云端）")
+              .setIcon("cloud-off")
+              .onClick(async () => {
+                const ok = await this.service.releaseLocalBook(book.path);
+                if (ok) {
+                  new Notice(`已移除本地缓存，云端书籍与阅读进度不受影响`);
+                } else {
+                  new Notice("当前书籍暂无法移除缓存（请确认已同步完成）");
+                }
+              })
+          );
+          menu.showAtMouseEvent(e);
+        });
       }
       cover.createDiv({ cls: "nr-book-cover-title", text: book.title });
 

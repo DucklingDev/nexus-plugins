@@ -223,4 +223,37 @@ describe("Nexus Reader V1.0", () => {
     expect(notified).toBe(1);
     expect(mac.getProgress(bookPath)?.scrollRatio).toBe(0.75);
   });
+
+  it("registers Apple Books-style on-demand defer policy for books only (not covers)", async () => {
+    let policy: ((path: string) => boolean) | null = null;
+    const sdk: NexusSDKLike = {
+      auth: { isAuthenticated: () => true },
+      sync: { getConnectionState: () => "connected" },
+      storage: {
+        async get() { return null; },
+        async set() {},
+        async list() { return []; }
+      },
+      fileCache: {
+        register(fn) {
+          policy = fn;
+          return () => { policy = null; };
+        },
+        async list() { return []; },
+        async download() {},
+        async release(paths) { return paths; }
+      }
+    };
+
+    const svc = new ReaderService(createMemoryStore(), () => sdk);
+    await svc.init();
+    expect(policy).not.toBeNull();
+    expect(policy!("Nexus/Reader/Books/demo.epub")).toBe(true);
+    expect(policy!("Nexus/Reader/Books/book.pdf")).toBe(true);
+    expect(policy!("Nexus/Reader/Covers/cover.jpg")).toBe(false);
+    expect(policy!("Notes/hello.md")).toBe(false);
+    expect(await svc.releaseLocalBook("Nexus/Reader/Books/demo.epub")).toBe(true);
+    svc.destroy();
+    expect(policy).toBeNull();
+  });
 });
