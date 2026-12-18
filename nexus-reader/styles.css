@@ -15,7 +15,7 @@
 .nr-root {
   height: 100% !important;
   margin-top: 0 !important;
-  padding: 0 !important;
+  padding: 0;
   top: 0 !important;
   overflow: hidden;
   background-color: var(--background-primary);
@@ -774,10 +774,12 @@
 }
 
 /* --- Mobile & iPad Responsive --- */
+.workspace-leaf-content[data-type="nexus-reader-view"] > .view-content.nr-root.is-mobile,
 .nr-root.is-mobile {
   padding-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 38px) !important;
 }
 
+.is-tablet .workspace-leaf-content[data-type="nexus-reader-view"] > .view-content.nr-root.is-mobile,
 .is-tablet .nr-root.is-mobile {
   padding-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 24px) !important;
 }
