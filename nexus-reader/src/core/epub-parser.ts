@@ -266,3 +266,109 @@ export function parseEpubBytes(buffer: ArrayBuffer, fallbackTitle = "未命名�
 
   return { title, author, chapters, files, opfDir };
 }
+
+export interface ExtractedEpubCover {
+  title: string;
+  data: Uint8Array;
+  ext: string;
+}
+
+function extFromMediaTypeOrHref(mediaType: string, href: string): string {
+  const mt = mediaType.toLowerCase();
+  if (mt.includes("png")) return "png";
+  if (mt.includes("webp")) return "webp";
+  if (mt.includes("gif")) return "gif";
+  if (mt.includes("svg")) return "svg";
+  const ext = href.split(".").pop()?.toLowerCase();
+  if (ext && /^(png|jpe?g|webp|gif|svg)$/.test(ext)) {
+    return ext === "jpeg" ? "jpg" : ext;
+  }
+  return "jpg";
+}
+
+/**
+ * Extracts the cover image (and metadata title) from an EPUB2/EPUB3 archive.
+ * Supports EPUB3 `properties="cover-image"`, EPUB2 `<meta name="cover">`, and common cover filenames.
+ */
+export function extractEpubCover(buffer: ArrayBuffer): ExtractedEpubCover | null {
+  try {
+    const rawFiles = unzipSync(new Uint8Array(buffer));
+    const files: Record<string, Uint8Array> = {};
+    for (const [k, v] of Object.entries(rawFiles)) {
+      files[normalizeZipPath(k)] = v;
+    }
+
+    const containerXml = decodeText(files["META-INF/container.xml"]);
+    const rootfileMatch = containerXml.match(/<rootfile\b[^>]*>/i);
+    const opfPath = rootfileMatch
+      ? normalizeZipPath(extractAttr(rootfileMatch[0], "full-path"))
+      : Object.keys(files).find((k) => k.toLowerCase().endsWith(".opf")) ?? "";
+    if (!opfPath || !files[opfPath]) return null;
+
+    const opfDir = dirname(opfPath);
+    const opfXml = decodeText(files[opfPath]);
+    const titleMatch = opfXml.match(/<dc:title[^>]*>([\s\S]*?)<\/dc:title>/i);
+    const title = stripTags(titleMatch?.[1] ?? "");
+
+    const manifest: Array<{ id: string; href: string; mediaType: string; properties: string }> = [];
+    const itemRegex = /<item\b[^>]*>/gi;
+    let im: RegExpExecArray | null;
+    while ((im = itemRegex.exec(opfXml)) !== null) {
+      const id = extractAttr(im[0], "id");
+      const href = extractAttr(im[0], "href");
+      const mediaType = extractAttr(im[0], "media-type");
+      const properties = extractAttr(im[0], "properties");
+      if (id && href) manifest.push({ id, href, mediaType, properties });
+    }
+
+    const byId = new Map(manifest.map((m) => [m.id, m]));
+    const isImage = (m: { mediaType: string; href: string }) =>
+      m.mediaType.toLowerCase().startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(m.href);
+
+    // 1. EPUB3 cover-image property
+    let picked = manifest.find((m) => m.properties.toLowerCase().includes("cover-image") && isImage(m));
+
+    // 2. EPUB2 <meta name="cover" content="..."/>
+    if (!picked) {
+      const metaRegex = /<meta\b[^>]*>/gi;
+      let mm: RegExpExecArray | null;
+      while ((mm = metaRegex.exec(opfXml)) !== null) {
+        const name = extractAttr(mm[0], "name").toLowerCase();
+        const content = extractAttr(mm[0], "content");
+        if (name === "cover" && content) {
+          const candidate = byId.get(content);
+          if (candidate && isImage(candidate)) {
+            picked = candidate;
+            break;
+          }
+          // Some EPUBs put the href directly in content
+          const byHref = manifest.find((m) => m.href === content && isImage(m));
+          if (byHref) {
+            picked = byHref;
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Heuristic: image item whose id or href contains "cover"
+    if (!picked) {
+      picked = manifest.find(
+        (m) => isImage(m) && (/cover/i.test(m.id) || /(?:^|\/)cover[^/]*\.(png|jpe?g|webp|gif)$/i.test(m.href))
+      );
+    }
+
+    if (!picked) return null;
+    const coverZipPath = resolveRelativePath(opfDir, picked.href);
+    const bytes = files[coverZipPath];
+    if (!bytes || bytes.byteLength === 0) return null;
+
+    return {
+      title,
+      data: bytes,
+      ext: extFromMediaTypeOrHref(picked.mediaType, picked.href)
+    };
+  } catch {
+    return null;
+  }
+}

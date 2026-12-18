@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { parseEpubBytes } from "../src/core/epub-parser";
+import { extractEpubCover, parseEpubBytes } from "../src/core/epub-parser";
 import {
   type LocalReaderStore,
   type NexusSDKLike,
@@ -90,6 +90,34 @@ describe("Nexus Reader V1.0", () => {
     expect(parsed.chapters[0]?.title).toBe("第一章 开篇");
     expect(parsed.chapters[0]?.html).toContain("你好世界");
     expect(parsed.chapters[0]?.html).not.toContain("<script>");
+  });
+
+  it("auto-extracts embedded EPUB2/EPUB3 cover images", () => {
+    const fakeJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const epubBytes = zipSync({
+      "META-INF/container.xml": strToU8(
+        `<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`
+      ),
+      "OEBPS/content.opf": strToU8(`
+        <package>
+          <metadata>
+            <dc:title>数字极简主义</dc:title>
+            <meta name="cover" content="cover-img"/>
+          </metadata>
+          <manifest>
+            <item id="cover-img" href="Images/cover.jpeg" media-type="image/jpeg"/>
+          </manifest>
+        </package>
+      `),
+      "OEBPS/Images/cover.jpeg": fakeJpg
+    });
+    const copy = new Uint8Array(epubBytes.byteLength);
+    copy.set(epubBytes);
+    const extracted = extractEpubCover(copy.buffer);
+    expect(extracted).not.toBeNull();
+    expect(extracted?.title).toBe("数字极简主义");
+    expect(extracted?.ext).toBe("jpg");
+    expect(extracted?.data).toEqual(fakeJpg);
   });
 
   it("syncs reading progress and annotations across devices and includes cloud-only books on shelf", async () => {

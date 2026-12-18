@@ -1,3 +1,4 @@
+import { extractEpubCover } from "./core/epub-parser";
 import {
   type BookCategory,
   type BookMeta,
@@ -62,6 +63,7 @@ const editPathEl = el("#edit-path");
 const editCoverPreview = el("#edit-cover-preview");
 const editCoverFile = el<HTMLInputElement>("#edit-cover-file");
 const editCoverBtnText = el("#edit-cover-btn-text");
+const editCoverExtract = el<HTMLButtonElement>("#edit-cover-extract");
 const editCoverClear = el<HTMLButtonElement>("#edit-cover-clear");
 const editSaveBtn = el<HTMLButtonElement>("#edit-save");
 
@@ -345,11 +347,29 @@ function render(): void {
   }
 }
 
+function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer {
+  const idx = dataUrl.indexOf(",");
+  const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function uint8ToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 function openEditModal(bookPath: string, title: string, categoryId: string, coverPath: string): void {
   editingBookPath = bookPath;
   editingCoverPath = coverPath;
   editTitle.value = title;
   editPathEl.textContent = bookPath;
+  editCoverExtract.hidden = detectBookFormat(bookPath) !== "epub";
 
   const categories = getCategories();
   editCategory.replaceChildren(
@@ -381,6 +401,35 @@ editBackdrop.onclick = (e) => {
 editCoverClear.onclick = () => {
   editingCoverPath = "";
   editCoverPreview.textContent = "无封面";
+};
+
+editCoverExtract.onclick = async () => {
+  if (!editingBookPath || !NexusConsole.readFileDataUrl || !NexusConsole.uploadFile) return;
+  editCoverExtract.disabled = true;
+  editCoverExtract.textContent = "提取中…";
+  try {
+    const dataUrl = await NexusConsole.readFileDataUrl(editingBookPath);
+    const buf = dataUrlToArrayBuffer(dataUrl);
+    const extracted = extractEpubCover(buf);
+    if (!extracted) {
+      showToast("未在该 EPUB 中检测到内置封面");
+      return;
+    }
+    const bookId = bookIdFromPath(editingBookPath);
+    const targetPath = `${COVERS_DIR}/${bookId}-${Date.now()}.${extracted.ext}`;
+    await NexusConsole.uploadFile(targetPath, uint8ToArrayBuffer(extracted.data));
+    editingCoverPath = targetPath;
+    if (extracted.title && editTitle.value === bookTitleFromPath(editingBookPath)) {
+      editTitle.value = extracted.title;
+    }
+    await loadCoverDataUrl(targetPath, editCoverPreview);
+    showToast("已提取原书封面，点击「保存修改」生效");
+  } catch (err) {
+    errorEl.textContent = "提取封面失败：" + String(err);
+  } finally {
+    editCoverExtract.disabled = false;
+    editCoverExtract.textContent = "提取原书封面";
+  }
 };
 
 editCoverFile.onchange = async () => {
@@ -459,6 +508,7 @@ uploadForm.onsubmit = async (e) => {
 
   try {
     let uploaded = 0;
+    let coversExtracted = 0;
     for (const file of files) {
       const fmt = detectBookFormat(file.name);
       if (!fmt) continue;
@@ -467,7 +517,20 @@ uploadForm.onsubmit = async (e) => {
       const buf = await file.arrayBuffer();
       await NexusConsole.uploadFile(targetPath, buf);
 
-      if (selectedCat) {
+      let autoCoverPath = "";
+      let autoTitle = "";
+      if (fmt === "epub") {
+        const extracted = extractEpubCover(buf);
+        if (extracted) {
+          const bookId = bookIdFromPath(targetPath);
+          autoCoverPath = `${COVERS_DIR}/${bookId}-${Date.now()}.${extracted.ext}`;
+          await NexusConsole.uploadFile(autoCoverPath, uint8ToArrayBuffer(extracted.data));
+          autoTitle = extracted.title;
+          coversExtracted++;
+        }
+      }
+
+      if (selectedCat || autoCoverPath || autoTitle) {
         const bookId = bookIdFromPath(targetPath);
         const key = metaStorageKey(bookId);
         const existing = getMeta(bookId);
@@ -475,9 +538,9 @@ uploadForm.onsubmit = async (e) => {
         const meta: BookMeta = {
           id: bookId,
           bookPath: targetPath,
-          title: existing?.title || bookTitleFromPath(targetPath),
-          coverPath: existing?.coverPath || "",
-          categoryId: selectedCat,
+          title: existing?.title || autoTitle || bookTitleFromPath(targetPath),
+          coverPath: autoCoverPath || existing?.coverPath || "",
+          categoryId: selectedCat || existing?.categoryId || "",
           updatedAt: nextTimestamp(existing?.updatedAt)
         };
         entries[key] = await NexusConsole.set(key, meta, ver);
@@ -486,7 +549,11 @@ uploadForm.onsubmit = async (e) => {
     }
     bookFilesInput.value = "";
     fileLabelEl.textContent = "选择 PDF 或 EPUB 文件（支持多选）";
-    showToast(`已导入 ${uploaded} 本书籍，正在同步到所有设备`);
+    showToast(
+      coversExtracted > 0
+        ? `已导入 ${uploaded} 本书籍（自动提取 ${coversExtracted} 张封面），正在同步到各端`
+        : `已导入 ${uploaded} 本书籍，正在同步到所有设备`
+    );
     await load();
   } catch (err) {
     errorEl.textContent = "导入失败：" + String(err);
