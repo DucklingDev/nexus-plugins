@@ -1,0 +1,782 @@
+import { ItemView, Notice, Platform, TFile, type WorkspaceLeaf, loadPdfJs, setIcon } from "obsidian";
+import { type ParsedEpubBook, parseEpubBytes, resolveRelativePath } from "../core/epub-parser";
+import type { ReaderService } from "../core/reader-service";
+import {
+  type BookShelfEntry,
+  buildReadingNoteMarkdown,
+  formatFileSize
+} from "../models/reader";
+import { AnnotationModal } from "./annotation-modal";
+
+export const VIEW_TYPE_NEXUS_READER = "nexus-reader-view";
+
+type ShelfFilter = "all" | "reading" | "pdf" | "epub" | "finished";
+
+const COVER_PALETTES = [
+  "linear-gradient(135deg, #4f46e5, #7c3aed)",
+  "linear-gradient(135deg, #0284c7, #2563eb)",
+  "linear-gradient(135deg, #059669, #0d9488)",
+  "linear-gradient(135deg, #d97706, #ea580c)",
+  "linear-gradient(135deg, #be185d, #db2777)",
+  "linear-gradient(135deg, #334155, #475569)"
+];
+
+function coverPaletteFor(title: string): string {
+  let hash = 0;
+  for (let i = 0; i < title.length; i++) {
+    hash = (hash * 31 + title.charCodeAt(i)) >>> 0;
+  }
+  return COVER_PALETTES[hash % COVER_PALETTES.length]!;
+}
+
+function guessResourceMime(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "png") return "image/png";
+  if (ext === "gif") return "image/gif";
+  if (ext === "webp") return "image/webp";
+  if (ext === "svg") return "image/svg+xml";
+  return "image/jpeg";
+}
+
+interface PdfDocLike {
+  numPages: number;
+  getPage(num: number): Promise<{
+    getViewport(opts: { scale: number }): { width: number; height: number };
+    render(opts: {
+      canvasContext: CanvasRenderingContext2D;
+      viewport: { width: number; height: number };
+    }): { promise: Promise<void>; cancel?: () => void };
+  }>;
+  destroy?(): Promise<void>;
+}
+
+export class NexusReaderView extends ItemView {
+  private mode: "shelf" | "reader" = "shelf";
+  private shelfFilter: ShelfFilter = "all";
+  private shelfSearch = "";
+  private activeBook: BookShelfEntry | null = null;
+  private showAnnotations = false;
+  private showToc = false;
+
+  // PDF runtime state
+  private pdfDoc: PdfDocLike | null = null;
+  private pdfPage = 1;
+  private pdfScale = 1.25;
+  private pdfRenderToken = 0;
+
+  // EPUB runtime state
+  private epubBook: ParsedEpubBook | null = null;
+  private epubChapterIndex = 0;
+  private epubBlobUrls: string[] = [];
+
+  private unsubData: (() => void) | null = null;
+  private unsubStatus: (() => void) | null = null;
+  private keyHandler: ((e: KeyboardEvent) => void) | null = null;
+
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly service: ReaderService
+  ) {
+    super(leaf);
+  }
+
+  getViewType(): string {
+    return VIEW_TYPE_NEXUS_READER;
+  }
+
+  getDisplayText(): string {
+    return "Nexus Reader";
+  }
+
+  getIcon(): string {
+    return "book-open";
+  }
+
+  async onOpen(): Promise<void> {
+    this.pdfScale = this.service.settings.pdfScale;
+    this.contentEl.addClass("nr-root");
+    if (Platform.isMobile) {
+      this.contentEl.addClass("is-mobile");
+    }
+
+    this.keyHandler = (e: KeyboardEvent) => {
+      if (this.mode !== "reader") return;
+      if ((e.target as HTMLElement)?.tagName === "INPUT" || (e.target as HTMLElement)?.tagName === "TEXTAREA") return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        void this.stepPage(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        void this.stepPage(1);
+      }
+    };
+    window.addEventListener("keydown", this.keyHandler);
+
+    this.unsubData = this.service.subscribe(() => {
+      if (this.mode === "shelf") {
+        void this.renderShelf();
+      } else if (this.showAnnotations) {
+        this.renderAnnotationsDrawer();
+      }
+    });
+    this.unsubStatus = this.service.subscribeStatus(() => {
+      if (this.mode === "shelf") void this.renderShelf();
+    });
+
+    await this.renderShelf();
+  }
+
+  async onClose(): Promise<void> {
+    if (this.keyHandler) {
+      window.removeEventListener("keydown", this.keyHandler);
+      this.keyHandler = null;
+    }
+    this.unsubData?.();
+    this.unsubStatus?.();
+    await this.cleanupReaderResources();
+    this.contentEl.empty();
+  }
+
+  private async cleanupReaderResources(): Promise<void> {
+    if (this.pdfDoc?.destroy) {
+      try {
+        await this.pdfDoc.destroy();
+      } catch {
+        // ignore
+      }
+    }
+    this.pdfDoc = null;
+    this.epubBook = null;
+    for (const url of this.epubBlobUrls) {
+      URL.revokeObjectURL(url);
+    }
+    this.epubBlobUrls = [];
+  }
+
+  // =========================================================
+  // BOOKSHELF VIEW
+  // =========================================================
+
+  async renderShelf(): Promise<void> {
+    this.mode = "shelf";
+    const root = this.contentEl;
+    root.empty();
+
+    const shell = root.createDiv({ cls: "nr-shelf-shell" });
+
+    // Top bar
+    const header = shell.createDiv({ cls: "nr-shelf-header" });
+    const titleWrap = header.createDiv({ cls: "nr-shelf-title-wrap" });
+    titleWrap.createEl("h2", { cls: "nr-shelf-title", text: "书架" });
+    const status = this.service.getSyncStatus();
+    titleWrap.createSpan({
+      cls: `nr-sync-pill is-${status}`,
+      text: status === "synced" ? "● 进度已同步" : status === "connecting" ? "● 连接中" : "● 本地模式"
+    });
+
+    const actions = header.createDiv({ cls: "nr-shelf-actions" });
+    const searchInput = actions.createEl("input", {
+      type: "search",
+      cls: "nr-search-input",
+      placeholder: "搜索书名…",
+      value: this.shelfSearch
+    });
+    searchInput.addEventListener("input", () => {
+      this.shelfSearch = searchInput.value;
+      void this.renderShelfGrid(gridEl, emptyEl);
+    });
+
+    const importInput = root.createEl("input", {
+      type: "file",
+      attr: { accept: ".pdf,.epub,application/pdf,application/epub+zip", multiple: "true", style: "display:none" }
+    });
+    importInput.addEventListener("change", async () => {
+      const files = importInput.files ? Array.from(importInput.files) : [];
+      importInput.value = "";
+      if (files.length === 0) return;
+      await this.importBookFiles(files);
+    });
+
+    const importBtn = actions.createEl("button", {
+      cls: "mod-cta nr-import-btn",
+      attr: { type: "button" },
+      text: "+ 导入书籍"
+    });
+    importBtn.addEventListener("click", () => importInput.click());
+
+    // Filter pills
+    const filterBar = shell.createDiv({ cls: "nr-filter-bar" });
+    const filters: Array<{ id: ShelfFilter; label: string }> = [
+      { id: "all", label: "全部" },
+      { id: "reading", label: "在读" },
+      { id: "pdf", label: "PDF" },
+      { id: "epub", label: "EPUB" },
+      { id: "finished", label: "已读完" }
+    ];
+    for (const f of filters) {
+      const btn = filterBar.createEl("button", {
+        cls: `nr-filter-pill${this.shelfFilter === f.id ? " is-active" : ""}`,
+        attr: { type: "button" },
+        text: f.label
+      });
+      btn.addEventListener("click", () => {
+        this.shelfFilter = f.id;
+        void this.renderShelf();
+      });
+    }
+
+    const gridEl = shell.createDiv({ cls: "nr-book-grid" });
+    const emptyEl = shell.createDiv({ cls: "nr-empty is-hidden" });
+    await this.renderShelfGrid(gridEl, emptyEl);
+  }
+
+  private async renderShelfGrid(gridEl: HTMLDivElement, emptyEl: HTMLDivElement): Promise<void> {
+    const localFiles = this.app.vault.getFiles().map((f) => ({
+      path: f.path,
+      size: f.stat.size,
+      mtime: f.stat.mtime
+    }));
+    const allBooks = await this.service.buildShelf(localFiles);
+    const q = this.shelfSearch.trim().toLowerCase();
+    const visible = allBooks.filter((b) => {
+      if (q && !b.title.toLowerCase().includes(q) && !b.path.toLowerCase().includes(q)) return false;
+      if (this.shelfFilter === "pdf") return b.format === "pdf";
+      if (this.shelfFilter === "epub") return b.format === "epub";
+      if (this.shelfFilter === "reading") return Boolean(b.progress && b.progress.percent > 0 && b.progress.percent < 100);
+      if (this.shelfFilter === "finished") return Boolean(b.progress && b.progress.percent >= 100);
+      return true;
+    });
+
+    gridEl.empty();
+    if (visible.length === 0) {
+      emptyEl.removeClass("is-hidden");
+      emptyEl.empty();
+      emptyEl.createDiv({
+        cls: "nr-empty-title",
+        text: q ? "没有找到匹配的书籍" : "书架空空如也"
+      });
+      emptyEl.createDiv({
+        cls: "nr-empty-desc",
+        text: "点击右上角「+ 导入书籍」添加 PDF 或 EPUB，自动同步到所有设备"
+      });
+      return;
+    }
+
+    emptyEl.addClass("is-hidden");
+    for (const book of visible) {
+      const card = gridEl.createDiv({ cls: "nr-book-card" });
+
+      const cover = card.createDiv({ cls: "nr-book-cover" });
+      cover.style.background = coverPaletteFor(book.title);
+      cover.createSpan({ cls: "nr-book-badge", text: book.format.toUpperCase() });
+      if (book.cloudOnly) {
+        cover.createSpan({ cls: "nr-book-cloud", text: "云端" });
+      }
+      cover.createDiv({ cls: "nr-book-cover-title", text: book.title });
+
+      const pct = book.progress?.percent ?? 0;
+      const bar = cover.createDiv({ cls: "nr-book-progress-track" });
+      const fill = bar.createDiv({ cls: "nr-book-progress-fill" });
+      fill.style.width = `${pct}%`;
+
+      const meta = card.createDiv({ cls: "nr-book-meta" });
+      meta.createDiv({ cls: "nr-book-name", text: book.title });
+      const subParts = [formatFileSize(book.size)];
+      if (pct > 0) subParts.push(`${pct}%`);
+      if (book.annotationCount > 0) subParts.push(`${book.annotationCount} 批注`);
+      meta.createDiv({ cls: "nr-book-sub", text: subParts.join(" · ") });
+
+      card.addEventListener("click", () => {
+        void this.openBook(book);
+      });
+    }
+  }
+
+  private async importBookFiles(files: File[]): Promise<void> {
+    const dir = this.service.settings.booksFolder.replace(/^\/+|\/+$/g, "") || "Nexus/Reader/Books";
+    const parts = dir.split("/");
+    let cur = "";
+    for (const p of parts) {
+      cur = cur ? `${cur}/${p}` : p;
+      if (!(await this.app.vault.adapter.exists(cur))) {
+        await this.app.vault.adapter.mkdir(cur);
+      }
+    }
+
+    let imported = 0;
+    for (const file of files) {
+      const ext = file.name.split(".").pop()?.toLowerCase();
+      if (ext !== "pdf" && ext !== "epub") continue;
+      const safeName = file.name.replace(/[\\:*?"<>|]/g, "-");
+      let target = `${dir}/${safeName}`;
+      let seq = 1;
+      while (await this.app.vault.adapter.exists(target)) {
+        const stem = safeName.replace(/\.(pdf|epub)$/i, "");
+        target = `${dir}/${stem}-${seq++}.${ext}`;
+      }
+      const data = await file.arrayBuffer();
+      await this.app.vault.adapter.writeBinary(target, data);
+      imported++;
+    }
+
+    if (imported > 0) {
+      new Notice(`已导入 ${imported} 本书籍到书架`);
+      window.setTimeout(() => void this.renderShelf(), 300);
+    }
+  }
+
+  // =========================================================
+  // READER VIEW (PDF + EPUB)
+  // =========================================================
+
+  async openBook(book: BookShelfEntry): Promise<void> {
+    await this.cleanupReaderResources();
+    this.activeBook = book;
+    this.mode = "reader";
+    this.showAnnotations = false;
+    this.showToc = false;
+
+    const root = this.contentEl;
+    root.empty();
+    const loading = root.createDiv({ cls: "nr-loading", text: book.cloudOnly ? "正在从云端下载书籍…" : "正在打开书籍…" });
+
+    try {
+      const existsLocally =
+        this.app.vault.getAbstractFileByPath(book.path) instanceof TFile ||
+        (await this.app.vault.adapter.exists(book.path));
+      if (!existsLocally) {
+        await this.service.ensureBookDownloaded(book.path);
+      }
+      if (!(await this.app.vault.adapter.exists(book.path))) {
+        throw new Error("未找到本地书籍文件，请确认 Nexus Sync 已连接并完成下载");
+      }
+
+      const data = await this.app.vault.adapter.readBinary(book.path);
+      const savedProgress = this.service.getProgress(book.path);
+
+      if (book.format === "pdf") {
+        const pdfjsLib = await loadPdfJs();
+        const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(data) });
+        this.pdfDoc = (await loadingTask.promise) as PdfDocLike;
+        this.pdfPage = Math.max(1, Math.min(savedProgress?.locationIndex || 1, this.pdfDoc.numPages));
+        this.buildReaderShell();
+        await this.renderCurrentPdfPage();
+      } else {
+        this.epubBook = parseEpubBytes(data, book.title);
+        this.epubChapterIndex = Math.max(
+          0,
+          Math.min(savedProgress?.locationIndex ?? 0, this.epubBook.chapters.length - 1)
+        );
+        this.buildReaderShell();
+        this.renderCurrentEpubChapter(savedProgress?.scrollRatio ?? 0);
+      }
+    } catch (err) {
+      loading.setText(`打开失败：${String(err)}`);
+      const backBtn = root.createEl("button", { cls: "nr-retry-back", text: "返回书架" });
+      backBtn.addEventListener("click", () => {
+        void this.cleanupReaderResources().then(() => this.renderShelf());
+      });
+    }
+  }
+
+  private buildReaderShell(): void {
+    const book = this.activeBook;
+    if (!book) return;
+    const root = this.contentEl;
+    root.empty();
+
+    const shell = root.createDiv({ cls: "nr-reader-shell" });
+
+    // Top bar
+    const top = shell.createDiv({ cls: "nr-reader-top" });
+    const left = top.createDiv({ cls: "nr-reader-top-left" });
+
+    const backBtn = left.createEl("button", {
+      cls: "nr-icon-btn",
+      attr: { type: "button", title: "返回书架" }
+    });
+    setIcon(backBtn, "arrow-left");
+    backBtn.addEventListener("click", () => {
+      void this.cleanupReaderResources().then(() => this.renderShelf());
+    });
+
+    if (book.format === "epub") {
+      const tocBtn = left.createEl("button", {
+        cls: "nr-icon-btn",
+        attr: { type: "button", title: "目录" }
+      });
+      setIcon(tocBtn, "list");
+      tocBtn.addEventListener("click", () => {
+        this.showToc = !this.showToc;
+        this.showAnnotations = false;
+        this.syncDrawers();
+      });
+    }
+
+    left.createSpan({
+      cls: "nr-reader-book-title",
+      text: this.epubBook?.title || book.title
+    });
+
+    const right = top.createDiv({ cls: "nr-reader-top-right" });
+
+    // Zoom / Font size controls
+    const smallerBtn = right.createEl("button", {
+      cls: "nr-icon-btn",
+      attr: { type: "button", title: book.format === "pdf" ? "缩小" : "减小字号" }
+    });
+    setIcon(smallerBtn, "minus");
+    smallerBtn.addEventListener("click", () => void this.adjustScale(-1));
+
+    const largerBtn = right.createEl("button", {
+      cls: "nr-icon-btn",
+      attr: { type: "button", title: book.format === "pdf" ? "放大" : "增大字号" }
+    });
+    setIcon(largerBtn, "plus");
+    largerBtn.addEventListener("click", () => void this.adjustScale(1));
+
+    const addNoteBtn = right.createEl("button", {
+      cls: "nr-icon-btn",
+      attr: { type: "button", title: "添加书签 / 批注" }
+    });
+    setIcon(addNoteBtn, "highlighter");
+    addNoteBtn.addEventListener("click", () => this.openAddAnnotation());
+
+    const drawerBtn = right.createEl("button", {
+      cls: "nr-icon-btn",
+      attr: { type: "button", title: "批注与书签列表" }
+    });
+    setIcon(drawerBtn, "bookmark");
+    drawerBtn.addEventListener("click", () => {
+      this.showAnnotations = !this.showAnnotations;
+      this.showToc = false;
+      this.syncDrawers();
+    });
+
+    const exportBtn = right.createEl("button", {
+      cls: "nr-icon-btn",
+      attr: { type: "button", title: "导出为 Obsidian 读书笔记" }
+    });
+    setIcon(exportBtn, "file-text");
+    exportBtn.addEventListener("click", () => void this.exportReadingNote());
+
+    // Middle stage + drawers
+    const body = shell.createDiv({ cls: "nr-reader-body" });
+    body.createDiv({ cls: "nr-drawer nr-toc-drawer is-hidden" });
+    body.createDiv({ cls: "nr-reader-stage" });
+    body.createDiv({ cls: "nr-drawer nr-notes-drawer is-hidden" });
+
+    // Bottom pagination bar
+    const bottom = shell.createDiv({ cls: "nr-reader-bottom" });
+    const prevBtn = bottom.createEl("button", {
+      cls: "nr-nav-page-btn",
+      attr: { type: "button" },
+      text: book.format === "pdf" ? "上一页" : "上一章"
+    });
+    prevBtn.addEventListener("click", () => void this.stepPage(-1));
+
+    bottom.createSpan({ cls: "nr-page-indicator" });
+
+    const nextBtn = bottom.createEl("button", {
+      cls: "nr-nav-page-btn",
+      attr: { type: "button" },
+      text: book.format === "pdf" ? "下一页" : "下一章"
+    });
+    nextBtn.addEventListener("click", () => void this.stepPage(1));
+  }
+
+  private async adjustScale(delta: number): Promise<void> {
+    if (!this.activeBook) return;
+    if (this.activeBook.format === "pdf") {
+      this.pdfScale = Math.max(0.6, Math.min(2.6, Number((this.pdfScale + delta * 0.15).toFixed(2))));
+      await this.service.updateSettings({ pdfScale: this.pdfScale });
+      await this.renderCurrentPdfPage();
+    } else {
+      const next = Math.max(13, Math.min(28, this.service.settings.epubFontSize + delta * 1));
+      await this.service.updateSettings({ epubFontSize: next });
+      const content = this.contentEl.querySelector<HTMLElement>(".nr-epub-article");
+      if (content) content.style.fontSize = `${next}px`;
+    }
+  }
+
+  private async stepPage(delta: number): Promise<void> {
+    if (!this.activeBook) return;
+    if (this.activeBook.format === "pdf" && this.pdfDoc) {
+      const next = Math.max(1, Math.min(this.pdfDoc.numPages, this.pdfPage + delta));
+      if (next === this.pdfPage) return;
+      this.pdfPage = next;
+      await this.renderCurrentPdfPage();
+    } else if (this.activeBook.format === "epub" && this.epubBook) {
+      const next = Math.max(0, Math.min(this.epubBook.chapters.length - 1, this.epubChapterIndex + delta));
+      if (next === this.epubChapterIndex) return;
+      this.epubChapterIndex = next;
+      this.renderCurrentEpubChapter(0);
+    }
+  }
+
+  private async renderCurrentPdfPage(): Promise<void> {
+    if (!this.pdfDoc || !this.activeBook) return;
+    const token = ++this.pdfRenderToken;
+    const stage = this.contentEl.querySelector<HTMLDivElement>(".nr-reader-stage");
+    const indicator = this.contentEl.querySelector<HTMLSpanElement>(".nr-page-indicator");
+    if (!stage) return;
+
+    if (indicator) {
+      const pct = Math.round((this.pdfPage / this.pdfDoc.numPages) * 100);
+      indicator.setText(`第 ${this.pdfPage} / ${this.pdfDoc.numPages} 页 (${pct}%)`);
+    }
+
+    const page = await this.pdfDoc.getPage(this.pdfPage);
+    if (token !== this.pdfRenderToken) return;
+
+    const baseViewport = page.getViewport({ scale: 1 });
+    const containerWidth = Math.max(280, stage.clientWidth - (Platform.isMobile ? 16 : 48));
+    const fitScale = containerWidth / baseViewport.width;
+    const effectiveScale = Platform.isMobile ? fitScale * (this.pdfScale / 1.25) : this.pdfScale;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const viewport = page.getViewport({ scale: effectiveScale * dpr });
+
+    stage.empty();
+    stage.scrollTop = 0;
+    const wrap = stage.createDiv({ cls: "nr-pdf-page-wrap" });
+    const canvas = wrap.createEl("canvas", { cls: "nr-pdf-canvas" });
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
+    canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    if (token !== this.pdfRenderToken) return;
+
+    void this.service.saveProgress({
+      bookPath: this.activeBook.path,
+      title: this.activeBook.title,
+      format: "pdf",
+      locationIndex: this.pdfPage,
+      totalUnits: this.pdfDoc.numPages
+    });
+  }
+
+  private renderCurrentEpubChapter(initialScrollRatio: number): void {
+    if (!this.epubBook || !this.activeBook) return;
+    const chapter = this.epubBook.chapters[this.epubChapterIndex];
+    if (!chapter) return;
+
+    const stage = this.contentEl.querySelector<HTMLDivElement>(".nr-reader-stage");
+    const indicator = this.contentEl.querySelector<HTMLSpanElement>(".nr-page-indicator");
+    if (!stage) return;
+
+    if (indicator) {
+      const pct = Math.round(((this.epubChapterIndex + 1) / this.epubBook.chapters.length) * 100);
+      indicator.setText(`${chapter.title} · ${this.epubChapterIndex + 1}/${this.epubBook.chapters.length} (${pct}%)`);
+    }
+
+    stage.empty();
+    const article = stage.createDiv({ cls: "nr-epub-article" });
+    article.style.fontSize = `${this.service.settings.epubFontSize}px`;
+    article.style.lineHeight = String(this.service.settings.epubLineHeight);
+
+    const parsedDom = new DOMParser().parseFromString(chapter.html, "text/html");
+    const chapterDir = chapter.href.includes("/") ? chapter.href.slice(0, chapter.href.lastIndexOf("/")) : "";
+
+    // Resolve embedded EPUB images to Blob URLs for 100% cross-platform WebView rendering
+    parsedDom.body.querySelectorAll("img, image").forEach((el) => {
+      const rawSrc = el.getAttribute("src") || el.getAttribute("xlink:href") || el.getAttribute("href");
+      if (!rawSrc || rawSrc.startsWith("http") || rawSrc.startsWith("data:")) return;
+      const zipPath = resolveRelativePath(chapterDir, rawSrc);
+      const bytes = this.epubBook?.files[zipPath];
+      if (!bytes) return;
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const url = URL.createObjectURL(new Blob([copy], { type: guessResourceMime(zipPath) }));
+      this.epubBlobUrls.push(url);
+      if (el.tagName.toLowerCase() === "img") {
+        el.setAttribute("src", url);
+      } else {
+        el.setAttribute("href", url);
+      }
+    });
+
+    while (parsedDom.body.firstChild) {
+      article.appendChild(document.adoptNode(parsedDom.body.firstChild));
+    }
+
+    window.requestAnimationFrame(() => {
+      const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      stage.scrollTop = Math.round(maxScroll * initialScrollRatio);
+    });
+
+    let scrollTimer = 0;
+    stage.onscroll = () => {
+      clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => {
+        if (!this.activeBook || !this.epubBook) return;
+        const maxScroll = Math.max(1, stage.scrollHeight - stage.clientHeight);
+        const ratio = Math.max(0, Math.min(1, stage.scrollTop / maxScroll));
+        void this.service.saveProgress({
+          bookPath: this.activeBook.path,
+          title: this.epubBook.title || this.activeBook.title,
+          format: "epub",
+          locationIndex: this.epubChapterIndex,
+          totalUnits: this.epubBook.chapters.length,
+          scrollRatio: ratio
+        });
+      }, 600);
+    };
+
+    void this.service.saveProgress({
+      bookPath: this.activeBook.path,
+      title: this.epubBook.title || this.activeBook.title,
+      format: "epub",
+      locationIndex: this.epubChapterIndex,
+      totalUnits: this.epubBook.chapters.length,
+      scrollRatio: initialScrollRatio
+    });
+  }
+
+  // =========================================================
+  // TOC, ANNOTATIONS & MARKDOWN EXPORT
+  // =========================================================
+
+  private syncDrawers(): void {
+    const tocEl = this.contentEl.querySelector<HTMLDivElement>(".nr-toc-drawer");
+    const notesEl = this.contentEl.querySelector<HTMLDivElement>(".nr-notes-drawer");
+    if (tocEl) {
+      tocEl.toggleClass("is-hidden", !this.showToc);
+      if (this.showToc) this.renderTocDrawer();
+    }
+    if (notesEl) {
+      notesEl.toggleClass("is-hidden", !this.showAnnotations);
+      if (this.showAnnotations) this.renderAnnotationsDrawer();
+    }
+  }
+
+  private renderTocDrawer(): void {
+    const tocEl = this.contentEl.querySelector<HTMLDivElement>(".nr-toc-drawer");
+    if (!tocEl || !this.epubBook) return;
+    tocEl.empty();
+    tocEl.createDiv({ cls: "nr-drawer-title", text: `目录 (${this.epubBook.chapters.length})` });
+    const list = tocEl.createDiv({ cls: "nr-drawer-list" });
+    for (const ch of this.epubBook.chapters) {
+      const btn = list.createEl("button", {
+        cls: `nr-toc-item${ch.index === this.epubChapterIndex ? " is-active" : ""}`,
+        attr: { type: "button" },
+        text: ch.title
+      });
+      btn.addEventListener("click", () => {
+        this.epubChapterIndex = ch.index;
+        this.showToc = false;
+        this.syncDrawers();
+        this.renderCurrentEpubChapter(0);
+      });
+    }
+  }
+
+  private renderAnnotationsDrawer(): void {
+    const notesEl = this.contentEl.querySelector<HTMLDivElement>(".nr-notes-drawer");
+    if (!notesEl || !this.activeBook) return;
+    notesEl.empty();
+
+    const items = this.service.listAnnotations(this.activeBook.path);
+    const head = notesEl.createDiv({ cls: "nr-drawer-head" });
+    head.createDiv({ cls: "nr-drawer-title", text: `书签与批注 (${items.length})` });
+    const exportBtn = head.createEl("button", {
+      cls: "nr-mini-btn",
+      attr: { type: "button" },
+      text: "导出笔记"
+    });
+    exportBtn.addEventListener("click", () => void this.exportReadingNote());
+
+    const list = notesEl.createDiv({ cls: "nr-drawer-list" });
+    if (items.length === 0) {
+      list.createDiv({ cls: "nr-drawer-empty", text: "选中文字或点击上方高亮图标即可添加批注" });
+      return;
+    }
+
+    for (const item of items) {
+      const card = list.createDiv({ cls: `nr-note-card is-${item.color}` });
+      const top = card.createDiv({ cls: "nr-note-card-top" });
+      const locBtn = top.createEl("button", {
+        cls: "nr-note-loc",
+        attr: { type: "button" },
+        text: item.locatorLabel
+      });
+      locBtn.addEventListener("click", () => {
+        if (this.activeBook?.format === "pdf") {
+          this.pdfPage = Math.max(1, item.locationIndex);
+          void this.renderCurrentPdfPage();
+        } else if (this.activeBook?.format === "epub") {
+          this.epubChapterIndex = Math.max(0, item.locationIndex);
+          this.renderCurrentEpubChapter(0);
+        }
+        if (Platform.isMobile) {
+          this.showAnnotations = false;
+          this.syncDrawers();
+        }
+      });
+
+      const del = top.createEl("button", {
+        cls: "nr-note-del",
+        attr: { type: "button" },
+        text: "删除"
+      });
+      del.addEventListener("click", () => void this.service.deleteAnnotation(item.id));
+
+      if (item.quote) {
+        card.createDiv({ cls: "nr-note-quote", text: item.quote });
+      }
+      if (item.comment) {
+        card.createDiv({ cls: "nr-note-comment", text: item.comment });
+      }
+    }
+  }
+
+  private openAddAnnotation(): void {
+    if (!this.activeBook) return;
+    const selectedText = window.getSelection()?.toString()?.trim() ?? "";
+    const locatorLabel =
+      this.activeBook.format === "pdf"
+        ? `第 ${this.pdfPage} 页`
+        : this.epubBook?.chapters[this.epubChapterIndex]?.title ?? `第 ${this.epubChapterIndex + 1} 章`;
+    const locationIndex = this.activeBook.format === "pdf" ? this.pdfPage : this.epubChapterIndex;
+
+    new AnnotationModal(this.app, this.service, {
+      bookPath: this.activeBook.path,
+      locatorLabel,
+      locationIndex,
+      initialQuote: selectedText,
+      onSaved: () => {
+        if (this.showAnnotations) this.renderAnnotationsDrawer();
+      }
+    }).open();
+  }
+
+  private async exportReadingNote(): Promise<void> {
+    if (!this.activeBook) return;
+    const title = this.epubBook?.title || this.activeBook.title;
+    const safeTitle = title.replace(/[\\/:*?"<>|]/g, "-");
+    const dir = this.service.settings.notesFolder.replace(/^\/+|\/+$/g, "") || "Nexus/Reader/Notes";
+    const parts = dir.split("/");
+    let cur = "";
+    for (const p of parts) {
+      cur = cur ? `${cur}/${p}` : p;
+      if (!(await this.app.vault.adapter.exists(cur))) {
+        await this.app.vault.adapter.mkdir(cur);
+      }
+    }
+
+    const notePath = `${dir}/${safeTitle}.md`;
+    const md = buildReadingNoteMarkdown(
+      title,
+      this.activeBook.path,
+      this.activeBook.format,
+      this.service.getProgress(this.activeBook.path),
+      this.service.listAnnotations(this.activeBook.path)
+    );
+    await this.app.vault.adapter.write(notePath, md);
+    new Notice(`已导出读书笔记：${notePath}`);
+    await this.app.workspace.openLinkText(notePath, "", true);
+  }
+}

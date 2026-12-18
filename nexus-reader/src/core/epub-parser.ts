@@ -1,0 +1,216 @@
+import { unzipSync } from "fflate";
+
+export interface EpubChapter {
+  index: number;
+  id: string;
+  href: string;
+  title: string;
+  html: string;
+}
+
+export interface ParsedEpubBook {
+  title: string;
+  author: string;
+  chapters: EpubChapter[];
+  /** Raw files inside zip keyed by normalized relative path */
+  files: Record<string, Uint8Array>;
+  opfDir: string;
+}
+
+function decodeText(bytes: Uint8Array | undefined): string {
+  if (!bytes) return "";
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+function normalizeZipPath(path: string): string {
+  const parts = path.replace(/\\/g, "/").split("/");
+  const out: string[] = [];
+  for (const p of parts) {
+    if (!p || p === ".") continue;
+    if (p === "..") out.pop();
+    else out.push(p);
+  }
+  return out.join("/");
+}
+
+function dirname(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx >= 0 ? path.slice(0, idx) : "";
+}
+
+export function resolveRelativePath(baseDir: string, href: string): string {
+  const cleanHref = href.split("#")[0]!.split("?")[0]!;
+  let decoded = cleanHref;
+  try {
+    decoded = decodeURIComponent(cleanHref);
+  } catch {
+    // keep raw
+  }
+  if (!baseDir) return normalizeZipPath(decoded);
+  return normalizeZipPath(`${baseDir}/${decoded}`);
+}
+
+function extractAttr(tag: string, attr: string): string {
+  const regex = new RegExp(`\\b${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
+  const m = tag.match(regex);
+  return (m?.[1] ?? m?.[2] ?? "").trim();
+}
+
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseNcxToc(ncxXml: string, ncxDir: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const navRegex = /<navPoint\b[^>]*>([\s\S]*?)<\/navPoint>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = navRegex.exec(ncxXml)) !== null) {
+    const block = m[1] ?? "";
+    const labelMatch = block.match(/<text[^>]*>([\s\S]*?)<\/text>/i);
+    const contentMatch = block.match(/<content\b[^>]*>/i);
+    if (!labelMatch || !contentMatch) continue;
+    const src = extractAttr(contentMatch[0], "src");
+    const label = stripTags(labelMatch[1] ?? "");
+    if (src && label) {
+      const resolved = resolveRelativePath(ncxDir, src);
+      if (!map.has(resolved)) map.set(resolved, label);
+    }
+  }
+  return map;
+}
+
+function parseNavXhtmlToc(navHtml: string, navDir: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const linkRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = linkRegex.exec(navHtml)) !== null) {
+    const href = extractAttr(m[1] ?? "", "href");
+    const label = stripTags(m[2] ?? "");
+    if (href && label) {
+      const resolved = resolveRelativePath(navDir, href);
+      if (!map.has(resolved)) map.set(resolved, label);
+    }
+  }
+  return map;
+}
+
+/**
+ * Extracts body innerHTML cleanly and strips scripts/styles that could break Obsidian layout.
+ */
+function extractChapterBody(xhtml: string): { title: string; body: string } {
+  const titleMatch = xhtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const h1Match = xhtml.match(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i);
+  const title = stripTags(h1Match?.[1] ?? titleMatch?.[1] ?? "");
+
+  const bodyMatch = xhtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  const rawBody = bodyMatch?.[1] ?? xhtml;
+  const sanitized = rawBody
+    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+    .replace(/<link\b[^>]*>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*')/gi, "");
+
+  return { title, body: sanitized };
+}
+
+export function parseEpubBytes(buffer: ArrayBuffer, fallbackTitle = "未命名电子书"): ParsedEpubBook {
+  const rawFiles = unzipSync(new Uint8Array(buffer));
+  const files: Record<string, Uint8Array> = {};
+  for (const [k, v] of Object.entries(rawFiles)) {
+    files[normalizeZipPath(k)] = v;
+  }
+
+  // 1. Locate OPF path from META-INF/container.xml
+  const containerXml = decodeText(files["META-INF/container.xml"]);
+  const rootfileMatch = containerXml.match(/<rootfile\b[^>]*>/i);
+  const opfPath = rootfileMatch
+    ? normalizeZipPath(extractAttr(rootfileMatch[0], "full-path"))
+    : Object.keys(files).find((k) => k.toLowerCase().endsWith(".opf")) ?? "";
+
+  if (!opfPath || !files[opfPath]) {
+    throw new Error("无效的 EPUB 文件：未找到 content.opf");
+  }
+
+  const opfDir = dirname(opfPath);
+  const opfXml = decodeText(files[opfPath]);
+
+  const titleMatch = opfXml.match(/<dc:title[^>]*>([\s\S]*?)<\/dc:title>/i);
+  const authorMatch = opfXml.match(/<dc:creator[^>]*>([\s\S]*?)<\/dc:creator>/i);
+  const title = stripTags(titleMatch?.[1] ?? "") || fallbackTitle;
+  const author = stripTags(authorMatch?.[1] ?? "");
+
+  // 2. Parse manifest items
+  const manifest = new Map<string, { href: string; mediaType: string; properties: string }>();
+  const itemRegex = /<item\b[^>]*>/gi;
+  let im: RegExpExecArray | null;
+  while ((im = itemRegex.exec(opfXml)) !== null) {
+    const id = extractAttr(im[0], "id");
+    const href = extractAttr(im[0], "href");
+    const mediaType = extractAttr(im[0], "media-type");
+    const properties = extractAttr(im[0], "properties");
+    if (id && href) {
+      manifest.set(id, { href, mediaType, properties });
+    }
+  }
+
+  // 3. Parse TOC (EPUB3 nav or EPUB2 ncx)
+  const tocTitles = new Map<string, string>();
+  for (const item of manifest.values()) {
+    if (item.properties.includes("nav")) {
+      const navPath = resolveRelativePath(opfDir, item.href);
+      const navHtml = decodeText(files[navPath]);
+      for (const [k, v] of parseNavXhtmlToc(navHtml, dirname(navPath))) {
+        tocTitles.set(k, v);
+      }
+    }
+  }
+  if (tocTitles.size === 0) {
+    for (const item of manifest.values()) {
+      if (item.mediaType.includes("dtbncx") || item.href.toLowerCase().endsWith(".ncx")) {
+        const ncxPath = resolveRelativePath(opfDir, item.href);
+        const ncxXml = decodeText(files[ncxPath]);
+        for (const [k, v] of parseNcxToc(ncxXml, dirname(ncxPath))) {
+          tocTitles.set(k, v);
+        }
+      }
+    }
+  }
+
+  // 4. Parse spine order
+  const chapters: EpubChapter[] = [];
+  const itemrefRegex = /<itemref\b[^>]*>/gi;
+  let sm: RegExpExecArray | null;
+  let idx = 0;
+  while ((sm = itemrefRegex.exec(opfXml)) !== null) {
+    const idref = extractAttr(sm[0], "idref");
+    const entry = manifest.get(idref);
+    if (!entry) continue;
+    const fullPath = resolveRelativePath(opfDir, entry.href);
+    const bytes = files[fullPath];
+    if (!bytes) continue;
+    const { title: bodyTitle, body } = extractChapterBody(decodeText(bytes));
+    const chapterTitle = tocTitles.get(fullPath) || bodyTitle || `第 ${idx + 1} 章`;
+    chapters.push({
+      index: idx,
+      id: idref,
+      href: fullPath,
+      title: chapterTitle,
+      html: body
+    });
+    idx++;
+  }
+
+  if (chapters.length === 0) {
+    throw new Error("未能从 EPUB 中解析出可阅读的章节");
+  }
+
+  return { title, author, chapters, files, opfDir };
+}
