@@ -6,14 +6,46 @@ body.ni-hide-nexus-folder .nav-folder-title[data-path="Nexus"] {
   display: none !important;
 }
 
-/* Hide redundant Obsidian view-header on desktop */
-body:not(.is-mobile) .workspace-leaf-content[data-type="nexus-inbox-view"] > .view-header {
-  display: none;
+/* Hide redundant Obsidian view-header on both desktop and mobile & reclaim reserved top space */
+.workspace-leaf-content[data-type="nexus-inbox-view"] {
+  --header-height: 0px;
+}
+
+.workspace-leaf-content[data-type="nexus-inbox-view"] > .view-header {
+  display: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
 }
 
 .workspace-leaf-content[data-type="nexus-inbox-view"] > .view-content {
-  padding: 0;
+  height: 100% !important;
+  margin-top: 0 !important;
+  padding: 0 !important;
+  top: 0 !important;
   overflow: hidden;
+}
+
+/* Mobile & iPad immersive WeChat Moments cover bleeding behind status bar, buttons safely below status bar */
+body.is-mobile .ni-cover {
+  height: calc(200px + max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 38px));
+}
+
+body.is-mobile .ni-cover-actions {
+  top: calc(10px + max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 38px));
+}
+
+body.is-tablet .ni-cover {
+  height: calc(210px + max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 24px));
+}
+
+body.is-tablet .ni-cover-actions {
+  top: calc(12px + max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 24px));
+}
+
+body.is-mobile .ni-stream {
+  padding-bottom: 96px;
 }
 
 .ni-root {
