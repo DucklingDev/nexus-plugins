@@ -6,6 +6,7 @@ export interface EpubChapter {
   href: string;
   title: string;
   html: string;
+  css: string;
 }
 
 export interface ParsedEpubBook {
@@ -102,13 +103,63 @@ function parseNavXhtmlToc(navHtml: string, navDir: string): Map<string, string> 
   return map;
 }
 
+function scopeCssRules(rawCss: string): string {
+  // Strip @import / @charset / @page / @font-face blocks that can break WebView or leak globally
+  const cleaned = rawCss
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/@(import|charset)\b[^;]*;/gi, "")
+    .replace(/@(page|font-face)\b[^{]*\{[^{}]*\}/gi, "");
+
+  return cleaned.replace(/(^|[}\n])\s*([^{}@]+?)\s*\{([^{}]*)\}/g, (_match, prefix, selectorList, body) => {
+    // Strip fixed black text / white background so dark mode stays readable
+    const safeBody = String(body)
+      .replace(/\bcolor\s*:\s*(?:#000(?:000)?|black|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\))\s*;?/gi, "")
+      .replace(/\bbackground(?:-color)?\s*:\s*(?:#fff(?:fff)?|white|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))\s*;?/gi, "");
+
+    const scopedSelectors = String(selectorList)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => {
+        if (/^(html|body)$/i.test(s)) return ".nr-epub-article";
+        return `.nr-epub-article ${s.replace(/^(html|body)\s+/i, "")}`;
+      })
+      .join(", ");
+
+    if (!scopedSelectors || !safeBody.trim()) return String(prefix);
+    return `${prefix}\n${scopedSelectors} { ${safeBody} }`;
+  });
+}
+
 /**
- * Extracts body innerHTML cleanly and strips scripts/styles that could break Obsidian layout.
+ * Extracts body innerHTML and scoped CSS cleanly while stripping scripts.
  */
-function extractChapterBody(xhtml: string): { title: string; body: string } {
+function extractChapterContent(
+  xhtml: string,
+  chapterDir: string,
+  files: Record<string, Uint8Array>
+): { title: string; body: string; css: string } {
   const titleMatch = xhtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const h1Match = xhtml.match(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i);
   const title = stripTags(h1Match?.[1] ?? titleMatch?.[1] ?? "");
+
+  const cssChunks: string[] = [];
+  const linkRegex = /<link\b[^>]*>/gi;
+  let lm: RegExpExecArray | null;
+  while ((lm = linkRegex.exec(xhtml)) !== null) {
+    const rel = extractAttr(lm[0], "rel").toLowerCase();
+    const href = extractAttr(lm[0], "href");
+    if (href && (rel.includes("stylesheet") || href.toLowerCase().endsWith(".css"))) {
+      const cssPath = resolveRelativePath(chapterDir, href);
+      const rawCss = decodeText(files[cssPath]);
+      if (rawCss) cssChunks.push(scopeCssRules(rawCss));
+    }
+  }
+  const styleRegex = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+  let st: RegExpExecArray | null;
+  while ((st = styleRegex.exec(xhtml)) !== null) {
+    if (st[1]) cssChunks.push(scopeCssRules(st[1]));
+  }
 
   const bodyMatch = xhtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
   const rawBody = bodyMatch?.[1] ?? xhtml;
@@ -118,7 +169,7 @@ function extractChapterBody(xhtml: string): { title: string; body: string } {
     .replace(/<link\b[^>]*>/gi, "")
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*')/gi, "");
 
-  return { title, body: sanitized };
+  return { title, body: sanitized, css: cssChunks.join("\n") };
 }
 
 export function parseEpubBytes(buffer: ArrayBuffer, fallbackTitle = "未命名电子书"): ParsedEpubBook {
@@ -196,14 +247,15 @@ export function parseEpubBytes(buffer: ArrayBuffer, fallbackTitle = "未命名�
     const fullPath = resolveRelativePath(opfDir, entry.href);
     const bytes = files[fullPath];
     if (!bytes) continue;
-    const { title: bodyTitle, body } = extractChapterBody(decodeText(bytes));
+    const { title: bodyTitle, body, css } = extractChapterContent(decodeText(bytes), dirname(fullPath), files);
     const chapterTitle = tocTitles.get(fullPath) || bodyTitle || `第 ${idx + 1} 章`;
     chapters.push({
       index: idx,
       id: idref,
       href: fullPath,
       title: chapterTitle,
-      html: body
+      html: body,
+      css
     });
     idx++;
   }

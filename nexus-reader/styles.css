@@ -374,22 +374,63 @@
 }
 
 .nr-epub-article {
-  max-width: 720px;
+  max-width: 700px;
   margin: 0 auto;
   color: var(--text-normal);
   word-break: break-word;
+  letter-spacing: 0.01em;
 }
 
-.nr-epub-article img {
+.nr-epub-article h1,
+.nr-epub-article h2,
+.nr-epub-article h3 {
+  line-height: 1.4;
+  margin: 1.4em 0 0.7em;
+  text-indent: 0 !important;
+}
+
+.nr-epub-article img.nr-epub-block-img {
   max-width: 100%;
   height: auto;
   border-radius: 6px;
   display: block;
-  margin: 14px auto;
+  margin: 16px auto;
+}
+
+.nr-epub-article img.nr-epub-inline-img {
+  display: inline-block !important;
+  height: 1.05em !important;
+  width: auto !important;
+  max-height: 1.2em !important;
+  vertical-align: -0.16em !important;
+  margin: 0 2px !important;
+  border-radius: 0 !important;
+}
+
+.nr-epub-article .nr-epub-footnote-hidden,
+.nr-epub-article aside[epub\:type="footnote"],
+.nr-epub-article ol.duokan-footnote-content {
+  display: none !important;
+}
+
+.nr-epub-article a.nr-epub-noteref {
+  text-decoration: none;
+  cursor: pointer;
 }
 
 .nr-epub-article p {
-  margin: 0 0 0.9em;
+  margin: 0 0 0.85em;
+  text-indent: 2em;
+}
+
+.nr-epub-article blockquote {
+  margin: 1em 0;
+  padding: 6px 14px;
+  border-left: 3px solid var(--interactive-accent);
+  color: var(--text-muted);
+}
+
+.nr-epub-article blockquote p {
   text-indent: 0;
 }
 

@@ -586,6 +586,11 @@ export class NexusReaderView extends ItemView {
     }
 
     stage.empty();
+    if (chapter.css) {
+      const styleEl = stage.createEl("style");
+      styleEl.textContent = chapter.css;
+    }
+
     const article = stage.createDiv({ cls: "nr-epub-article" });
     article.style.fontSize = `${this.service.settings.epubFontSize}px`;
     article.style.lineHeight = String(this.service.settings.epubLineHeight);
@@ -593,27 +598,80 @@ export class NexusReaderView extends ItemView {
     const parsedDom = new DOMParser().parseFromString(chapter.html, "text/html");
     const chapterDir = chapter.href.includes("/") ? chapter.href.slice(0, chapter.href.lastIndexOf("/")) : "";
 
-    // Resolve embedded EPUB images to Blob URLs for 100% cross-platform WebView rendering
+    // Collect hidden footnote contents (EPUB3 <aside epub:type="footnote"> & Duokan footnotes)
+    const footnotes = new Map<string, string>();
+    parsedDom.body
+      .querySelectorAll('aside[epub\\:type="footnote"], aside[type="footnote"], [class*="footnote-content"], [class*="duokan-footnote-item"]')
+      .forEach((node) => {
+        const id = node.getAttribute("id");
+        const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (id && text) {
+          footnotes.set(id, text);
+        }
+        node.querySelectorAll("[id]").forEach((child) => {
+          const cid = child.getAttribute("id");
+          const ctext = (child.textContent ?? "").replace(/\s+/g, " ").trim();
+          if (cid && ctext && !footnotes.has(cid)) {
+            footnotes.set(cid, ctext);
+          }
+        });
+        node.classList.add("nr-epub-footnote-hidden");
+      });
+
+    // Resolve embedded EPUB images to Blob URLs & classify inline icons vs block illustrations
     parsedDom.body.querySelectorAll("img, image").forEach((el) => {
       const rawSrc = el.getAttribute("src") || el.getAttribute("xlink:href") || el.getAttribute("href");
-      if (!rawSrc || rawSrc.startsWith("http") || rawSrc.startsWith("data:")) return;
-      const zipPath = resolveRelativePath(chapterDir, rawSrc);
-      const bytes = this.epubBook?.files[zipPath];
-      if (!bytes) return;
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      const url = URL.createObjectURL(new Blob([copy], { type: guessResourceMime(zipPath) }));
-      this.epubBlobUrls.push(url);
+      if (rawSrc && !rawSrc.startsWith("http") && !rawSrc.startsWith("data:")) {
+        const zipPath = resolveRelativePath(chapterDir, rawSrc);
+        const bytes = this.epubBook?.files[zipPath];
+        if (bytes) {
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          const url = URL.createObjectURL(new Blob([copy], { type: guessResourceMime(zipPath) }));
+          this.epubBlobUrls.push(url);
+          if (el.tagName.toLowerCase() === "img") {
+            el.setAttribute("src", url);
+          } else {
+            el.setAttribute("href", url);
+          }
+        }
+      }
+
       if (el.tagName.toLowerCase() === "img") {
-        el.setAttribute("src", url);
-      } else {
-        el.setAttribute("href", url);
+        const cls = (el.getAttribute("class") || "").toLowerCase();
+        const alt = (el.getAttribute("alt") || "").toLowerCase();
+        const inLink = Boolean(el.closest("a"));
+        const parentText = (el.parentElement?.textContent || "").trim();
+        const isFootnoteOrInline =
+          inLink ||
+          /footnote|note|icon|inline|duokan-footnote/.test(cls) ||
+          alt === "note" ||
+          (el.parentElement?.tagName.toLowerCase() === "p" && parentText.length > 0);
+        if (isFootnoteOrInline) {
+          el.classList.add("nr-epub-inline-img");
+        } else {
+          el.classList.add("nr-epub-block-img");
+        }
       }
     });
 
     while (parsedDom.body.firstChild) {
       article.appendChild(document.adoptNode(parsedDom.body.firstChild));
     }
+
+    // Intercept footnote clicks and display a clean floating popover
+    article.querySelectorAll("a[href]").forEach((a) => {
+      const href = a.getAttribute("href") || "";
+      if (!href.startsWith("#")) return;
+      const targetId = href.slice(1);
+      const noteText = footnotes.get(targetId);
+      if (!noteText) return;
+      a.classList.add("nr-epub-noteref");
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        new Notice(noteText, 8000);
+      });
+    });
 
     window.requestAnimationFrame(() => {
       const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
