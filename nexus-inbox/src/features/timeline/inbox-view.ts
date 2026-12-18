@@ -302,6 +302,10 @@ export class NexusInboxView extends ItemView {
       e.stopPropagation();
       this.showToolbar = !this.showToolbar;
       this.toolbarEl.toggleClass("is-hidden", !this.showToolbar);
+      if (this.showToolbar) {
+        const input = this.toolbarEl.querySelector<HTMLInputElement>(".ni-search-input");
+        window.setTimeout(() => input?.focus(), 40);
+      }
     });
 
     const cameraBtn = coverActions.createEl("button", {
@@ -333,24 +337,46 @@ export class NexusInboxView extends ItemView {
     // Collapsible Search + Filter + Month Archive Toolbar
     this.toolbarEl = stream.createDiv({ cls: "ni-filter-drawer is-hidden" });
 
-    const searchRow = this.toolbarEl.createDiv({ cls: "ni-drawer-search-row" });
-    const searchInput = searchRow.createEl("input", {
-      type: "search",
+    const searchBox = this.toolbarEl.createDiv({ cls: "ni-search-box" });
+    const searchIcon = searchBox.createSpan({ cls: "ni-search-icon" });
+    setIcon(searchIcon, "search");
+
+    const searchInput = searchBox.createEl("input", {
+      type: "text",
       cls: "ni-search-input",
-      placeholder: "搜索内容、地点或标签..."
-    });
-    searchInput.addEventListener("input", () => {
-      this.searchQuery = searchInput.value;
-      this.renderFeed();
+      placeholder: "搜索动态内容、地点或标签…"
     });
 
-    this.archiveSelectEl = searchRow.createEl("select", { cls: "dropdown ni-archive-select" });
+    const clearBtn = searchBox.createEl("button", {
+      cls: "ni-search-clear is-hidden",
+      attr: { type: "button", title: "清空搜索" }
+    });
+    setIcon(clearBtn, "x");
+
+    searchInput.addEventListener("input", () => {
+      this.searchQuery = searchInput.value;
+      clearBtn.toggleClass("is-hidden", !searchInput.value);
+      this.renderFeed();
+    });
+    clearBtn.addEventListener("click", () => {
+      searchInput.value = "";
+      this.searchQuery = "";
+      clearBtn.addClass("is-hidden");
+      this.renderFeed();
+      searchInput.focus();
+    });
+
+    const filterRow = this.toolbarEl.createDiv({ cls: "ni-filter-bottom-row" });
+    this.filterPillsEl = filterRow.createDiv({ cls: "ni-filter-pills" });
+
+    const archiveWrap = filterRow.createDiv({ cls: "ni-archive-wrap" });
+    const calIcon = archiveWrap.createSpan({ cls: "ni-archive-icon" });
+    setIcon(calIcon, "calendar");
+    this.archiveSelectEl = archiveWrap.createEl("select", { cls: "ni-archive-select" });
     this.archiveSelectEl.addEventListener("change", () => {
       this.archiveMonth = this.archiveSelectEl.value;
       this.renderFeed();
     });
-
-    this.filterPillsEl = this.toolbarEl.createDiv({ cls: "ni-filter-pills" });
 
     // Pure WeChat Moments Feed List
     this.feedContainerEl = stream.createDiv({ cls: "ni-feed" });

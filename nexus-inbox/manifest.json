@@ -1,7 +1,7 @@
 {
   "id": "nexus-inbox",
   "name": "Nexus Inbox",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "minAppVersion": "1.6.0",
   "description": "Personal Life Timeline for Obsidian — capture moments, photos, notes, and locations privately across all devices.",
   "author": "Nexus",
