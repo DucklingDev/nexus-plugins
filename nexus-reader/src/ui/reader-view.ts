@@ -334,14 +334,13 @@ export class NexusReaderView extends ItemView {
         }
       }
 
-      cover.createSpan({ cls: "nr-book-badge", text: book.format.toUpperCase() });
-      if (book.cloudOnly) {
-        const cloudBadge = cover.createSpan({
-          cls: "nr-book-cloud-icon",
-          attr: { title: "仅在云端，点击阅读时自动下载" }
-        });
-        setIcon(cloudBadge, "cloud-download");
-      } else {
+      const statusBadge = cover.createSpan({
+        cls: `nr-book-storage-icon ${book.cloudOnly ? "is-cloud" : "is-local"}`,
+        attr: { title: book.cloudOnly ? "仅在云端，点击阅读时自动下载" : "已缓存到本机，可离线阅读" }
+      });
+      setIcon(statusBadge, book.cloudOnly ? "cloud" : "hard-drive");
+
+      if (!book.cloudOnly) {
         const moreBtn = cover.createEl("button", {
           cls: "nr-book-more-btn",
           attr: { type: "button", title: "本地缓存管理" }

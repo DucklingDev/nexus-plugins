@@ -189,25 +189,10 @@ body.nr-immersive-reading .mobile-toolbar {
   display: none;
 }
 
-.nr-book-badge {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 2;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.42);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
-}
-
-.nr-book-cloud-icon {
+.nr-book-storage-icon {
   position: absolute;
   top: 8px;
-  right: 8px;
+  left: 8px;
   z-index: 2;
   width: 24px;
   height: 24px;
@@ -215,15 +200,19 @@ body.nr-immersive-reading .mobile-toolbar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.48);
+  background: rgba(0, 0, 0, 0.46);
   color: #ffffff;
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
 }
 
-.nr-book-cloud-icon svg {
-  width: 14px !important;
-  height: 14px !important;
+.nr-book-storage-icon.is-local {
+  background: rgba(16, 185, 129, 0.86);
+}
+
+.nr-book-storage-icon svg {
+  width: 13px !important;
+  height: 13px !important;
   display: block;
 }
 
