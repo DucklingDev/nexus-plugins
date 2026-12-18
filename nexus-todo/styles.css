@@ -1,11 +1,22 @@
-/* Hide Obsidian default view header & scrollbars for clean native app feel */
-.workspace-leaf-content[data-type="nexus-todo-view"] .view-header {
-  display: none !important;
+/* Hide Obsidian default view header & reclaim reserved top space on mobile */
+.workspace-leaf-content[data-type="nexus-todo-view"] {
+  --header-height: 0px;
 }
 
-.nt-root {
-  height: 100%;
+.workspace-leaf-content[data-type="nexus-todo-view"] .view-header {
+  display: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
   padding: 0 !important;
+  margin: 0 !important;
+}
+
+.workspace-leaf-content[data-type="nexus-todo-view"] > .view-content,
+.nt-root {
+  height: 100% !important;
+  margin-top: 0 !important;
+  padding: 0;
+  top: 0 !important;
   overflow: hidden;
   background-color: var(--background-primary);
   color: var(--text-normal);
@@ -896,6 +907,16 @@
 
 .nt-root.is-mobile .nt-header {
   margin-bottom: 10px;
+}
+
+.workspace-leaf-content[data-type="nexus-todo-view"] > .view-content.nt-root.is-mobile,
+.nt-root.is-mobile {
+  padding-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 38px) !important;
+}
+
+.is-tablet .workspace-leaf-content[data-type="nexus-todo-view"] > .view-content.nt-root.is-mobile,
+.is-tablet .nt-root.is-mobile {
+  padding-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 24px) !important;
 }
 
 .nt-root.is-mobile .nt-header-title {
