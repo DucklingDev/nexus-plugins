@@ -775,7 +775,11 @@
 
 /* --- Mobile & iPad Responsive --- */
 .nr-root.is-mobile {
-  padding-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px)) !important;
+  padding-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 38px) !important;
+}
+
+.is-tablet .nr-root.is-mobile {
+  padding-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 24px) !important;
 }
 
 .nr-root.is-mobile .nr-shelf-shell {
