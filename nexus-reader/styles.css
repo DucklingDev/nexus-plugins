@@ -774,8 +774,12 @@
 }
 
 /* --- Mobile & iPad Responsive --- */
+.nr-root.is-mobile {
+  padding-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px)) !important;
+}
+
 .nr-root.is-mobile .nr-shelf-shell {
-  padding: 8px 16px 88px;
+  padding: 10px 16px 88px;
 }
 
 .nr-root.is-mobile .nr-shelf-header {
