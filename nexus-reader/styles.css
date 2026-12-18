@@ -430,7 +430,8 @@ body.nr-immersive-reading .mobile-toolbar {
   padding: 18px 20px 10px !important;
   display: flex;
   justify-content: center;
-  touch-action: pan-x;
+  touch-action: pan-y;
+  overscroll-behavior-x: none;
 }
 
 .nr-epub-viewport {

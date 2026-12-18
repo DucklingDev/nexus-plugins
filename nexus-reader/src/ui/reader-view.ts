@@ -562,28 +562,66 @@ export class NexusReaderView extends ItemView {
       }
     });
 
-    // Horizontal swipe gesture for mobile/iPad page turning
+    // Horizontal swipe gesture for mobile/iPad page turning — block Obsidian's left/right sidebar swipe gestures
     let touchStartX = 0;
     let touchStartY = 0;
+    let isHorizontalSwipe = false;
+
+    const blockSidebarTouch = (e: TouchEvent) => {
+      e.stopPropagation();
+    };
+    shell.addEventListener("touchstart", blockSidebarTouch, { passive: true });
+    shell.addEventListener("touchmove", blockSidebarTouch, { passive: true });
+    shell.addEventListener("touchend", blockSidebarTouch, { passive: true });
+    shell.addEventListener("touchcancel", blockSidebarTouch, { passive: true });
+
     stage.addEventListener(
       "touchstart",
       (e: TouchEvent) => {
+        e.stopPropagation();
         if (e.touches.length !== 1) return;
         touchStartX = e.touches[0]!.clientX;
         touchStartY = e.touches[0]!.clientY;
+        isHorizontalSwipe = false;
       },
       { passive: true }
     );
     stage.addEventListener(
+      "touchmove",
+      (e: TouchEvent) => {
+        e.stopPropagation();
+        if (e.touches.length !== 1) return;
+        const dx = e.touches[0]!.clientX - touchStartX;
+        const dy = e.touches[0]!.clientY - touchStartY;
+        if (!isHorizontalSwipe && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          isHorizontalSwipe = true;
+        }
+        if (isHorizontalSwipe) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+    stage.addEventListener(
       "touchend",
       (e: TouchEvent) => {
+        e.stopPropagation();
         if (e.changedTouches.length !== 1) return;
         const dx = e.changedTouches[0]!.clientX - touchStartX;
         const dy = e.changedTouches[0]!.clientY - touchStartY;
-        if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+        if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4) {
           if (this.showChrome) this.setChromeVisible(false);
           void this.turnPage(dx < 0 ? 1 : -1);
         }
+        isHorizontalSwipe = false;
+      },
+      { passive: true }
+    );
+    stage.addEventListener(
+      "touchcancel",
+      (e: TouchEvent) => {
+        e.stopPropagation();
+        isHorizontalSwipe = false;
       },
       { passive: true }
     );
