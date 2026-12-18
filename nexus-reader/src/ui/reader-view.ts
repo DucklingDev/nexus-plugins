@@ -134,10 +134,21 @@ export class NexusReaderView extends ItemView {
       if (this.mode === "shelf") void this.renderShelf();
     });
 
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        this.setImmersiveReadingMode(leaf === this.leaf && this.mode === "reader");
+      })
+    );
+
     await this.renderShelf();
   }
 
+  private setImmersiveReadingMode(active: boolean): void {
+    document.body.classList.toggle("nr-immersive-reading", active);
+  }
+
   async onClose(): Promise<void> {
+    this.setImmersiveReadingMode(false);
     if (this.keyHandler) {
       window.removeEventListener("keydown", this.keyHandler);
       this.keyHandler = null;
@@ -207,6 +218,7 @@ export class NexusReaderView extends ItemView {
 
   async renderShelf(): Promise<void> {
     this.mode = "shelf";
+    this.setImmersiveReadingMode(false);
     const root = this.contentEl;
     root.empty();
 
@@ -356,6 +368,7 @@ export class NexusReaderView extends ItemView {
     await this.cleanupReaderResources();
     this.activeBook = book;
     this.mode = "reader";
+    this.setImmersiveReadingMode(true);
     this.showChrome = false;
     this.showAnnotations = false;
     this.showToc = false;

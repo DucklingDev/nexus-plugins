@@ -1,3 +1,9 @@
+/* Pure immersive reading on mobile: hide Obsidian's floating bottom navbar while inside a book */
+body.nr-immersive-reading .mobile-navbar,
+body.nr-immersive-reading .mobile-toolbar {
+  display: none !important;
+}
+
 /* Clean immersive view: hide Obsidian default header & reclaim its reserved top space on mobile */
 .workspace-leaf-content[data-type="nexus-reader-view"] {
   --header-height: 0px;
