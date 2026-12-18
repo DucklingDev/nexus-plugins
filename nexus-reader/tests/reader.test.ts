@@ -155,4 +155,72 @@ describe("Nexus Reader V1.0", () => {
     await mac.syncFromSdk();
     expect(mac.listAnnotations(bookPath)).toHaveLength(0);
   });
+
+  it("ignores .conflict- files and live-updates progress via storage:changed", async () => {
+    const listeners = new Map<string, Set<(payload: { namespace?: string; key?: string }) => void>>();
+    const data = new Map<string, Map<string, unknown>>();
+    let setCalls = 0;
+
+    const sdk: NexusSDKLike = {
+      auth: { isAuthenticated: () => true },
+      sync: { getConnectionState: () => "connected" },
+      storage: {
+        async get(ns, key) {
+          return (data.get(ns)?.get(key) as never) ?? null;
+        },
+        async set(ns, key, value) {
+          setCalls++;
+          if (!data.has(ns)) data.set(ns, new Map());
+          data.get(ns)!.set(key, structuredClone(value));
+        },
+        async list(ns) {
+          const bucket = data.get(ns);
+          if (!bucket) return [];
+          return Array.from(bucket.entries()).map(([key, value]) => ({
+            key,
+            value: structuredClone(value)
+          }));
+        }
+      },
+      events: {
+        on(event, cb) {
+          if (!listeners.has(event)) listeners.set(event, new Set());
+          listeners.get(event)!.add(cb);
+          return () => listeners.get(event)?.delete(cb);
+        }
+      }
+    };
+
+    const bookPath = "Nexus/Reader/Books/demo.epub";
+    const mac = new ReaderService(createMemoryStore(), () => sdk);
+    await mac.init();
+    const initial = await mac.saveProgress({ bookPath, format: "epub", locationIndex: 4, totalUnits: 17, scrollRatio: 0.2 });
+
+    // Inject a stale conflict file alongside the real progress key
+    data.get("nexus-reader")!.set(`prog-${initial.id}.conflict-phone-2026`, {
+      ...initial,
+      locationIndex: 1,
+      scrollRatio: 0,
+      updatedAt: initial.updatedAt - 10_000
+    });
+
+    const beforeSyncSets = setCalls;
+    await mac.syncFromSdk(true);
+    expect(setCalls).toBe(beforeSyncSets); // Must NOT re-push due to stale conflict file
+
+    // Simulate mobile writing a newer progress record & firing storage:changed
+    const newer = { ...initial, locationIndex: 4, scrollRatio: 0.75, updatedAt: initial.updatedAt + 5000 };
+    data.get("nexus-reader")!.set(`prog-${initial.id}`, newer);
+
+    let notified = 0;
+    mac.subscribe(() => {
+      notified++;
+    });
+    for (const cb of listeners.get("storage:changed") ?? []) {
+      cb({ namespace: "nexus-reader", key: `prog-${initial.id}` });
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notified).toBe(1);
+    expect(mac.getProgress(bookPath)?.scrollRatio).toBe(0.75);
+  });
 });

@@ -66,8 +66,10 @@ export class ReaderService {
   private statusListeners = new Set<() => void>();
   private sdk: NexusSDKLike | null = null;
   private unsubSdk: (() => void) | null = null;
+  private unsubSyncComplete: (() => void) | null = null;
   private syncStatus: ReaderSyncStatus = "local";
   private syncing = false;
+  private pendingSync = false;
 
   constructor(
     private readonly localStore: LocalReaderStore,
@@ -103,6 +105,8 @@ export class ReaderService {
   destroy(): void {
     this.unsubSdk?.();
     this.unsubSdk = null;
+    this.unsubSyncComplete?.();
+    this.unsubSyncComplete = null;
     this.dataListeners.clear();
     this.statusListeners.clear();
   }
@@ -142,16 +146,42 @@ export class ReaderService {
       return true;
     }
     this.unsubSdk?.();
+    this.unsubSyncComplete?.();
     this.sdk = found;
     this.refreshStatus();
     if (found.events) {
       this.unsubSdk = found.events.on("storage:changed", (payload) => {
         if (payload?.namespace === READER_NAMESPACE) {
-          void this.syncFromSdk(true);
+          void this.handleStorageChanged(payload.key);
         }
+      });
+      this.unsubSyncComplete = found.events.on("sync:complete", () => {
+        void this.syncFromSdk(true);
       });
     }
     return true;
+  }
+
+  private async handleStorageChanged(key?: string): Promise<void> {
+    if (!this.sdk) return;
+    if (key && key.includes(".conflict-")) return;
+    if (key && key.startsWith("prog-")) {
+      try {
+        const val = await this.sdk.storage.get(READER_NAMESPACE, key);
+        if (isBookProgress(val)) {
+          const local = this.progressMap.get(val.id);
+          if (!local || val.updatedAt > local.updatedAt) {
+            this.progressMap.set(val.id, val);
+            this.emitData();
+            await this.persistLocal();
+          }
+          return;
+        }
+      } catch {
+        // Fall back to full sync below
+      }
+    }
+    await this.syncFromSdk(true);
   }
 
   private refreshStatus(): void {
@@ -194,9 +224,13 @@ export class ReaderService {
   }
 
   async syncFromSdk(silent = false): Promise<void> {
-    if (this.syncing) return;
+    if (this.syncing) {
+      this.pendingSync = true;
+      return;
+    }
     if (!this.tryAttachSdk() || !this.sdk) return;
     this.syncing = true;
+    this.pendingSync = false;
     if (!silent) this.refreshStatus();
     try {
       const remote = await this.sdk.storage.list(READER_NAMESPACE);
@@ -207,6 +241,7 @@ export class ReaderService {
       let changed = false;
 
       for (const entry of remote) {
+        if (entry.key.includes(".conflict-")) continue;
         if (entry.key.startsWith("cat-") && isBookCategory(entry.value)) {
           remoteCatIds.add(entry.value.id);
           const local = this.categoryMap.get(entry.value.id);
@@ -277,6 +312,10 @@ export class ReaderService {
       console.warn("[Nexus Reader] syncFromSdk failed:", err);
     } finally {
       this.syncing = false;
+      if (this.pendingSync) {
+        this.pendingSync = false;
+        void this.syncFromSdk(true);
+      }
     }
   }
 
