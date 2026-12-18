@@ -273,8 +273,9 @@
   margin: 0 auto;
 }
 
-/* --- Reader View --- */
+/* --- Reader View (Fanqie Novel Immersive Mode) --- */
 .nr-reader-shell {
+  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -282,8 +283,12 @@
 }
 
 .nr-reader-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
   height: 48px;
-  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -291,6 +296,14 @@
   padding: 0 12px;
   border-bottom: 1px solid var(--background-modifier-border);
   background: var(--background-secondary);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.nr-reader-top.is-chrome-hidden {
+  transform: translateY(-100%);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .nr-reader-top-left,
@@ -443,7 +456,7 @@
   background: var(--background-secondary);
   display: flex;
   flex-direction: column;
-  padding: 14px 12px;
+  padding: 58px 12px 14px;
   overflow: hidden;
 }
 
@@ -612,18 +625,54 @@
   line-height: 1.45;
 }
 
-/* --- Bottom Pagination --- */
-.nr-reader-bottom {
-  height: 46px;
+/* --- Subtle Always-Visible Mini Footer & Floating Bottom Bar --- */
+.nr-mini-footer {
+  height: 24px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  padding: 0 18px;
+  font-size: 11px;
+  color: var(--text-faint);
+  background: var(--background-primary);
+  user-select: none;
+}
+
+.nr-mini-footer-left {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nr-mini-footer-right {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.nr-reader-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  padding: 0 16px;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--background-modifier-border);
   background: var(--background-secondary);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.1);
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.nr-reader-bottom.is-chrome-hidden {
+  transform: translateY(100%);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .nr-nav-page-btn {

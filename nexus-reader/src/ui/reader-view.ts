@@ -53,6 +53,7 @@ export class NexusReaderView extends ItemView {
   private activeCategoryId = "all";
   private shelfSearch = "";
   private activeBook: BookShelfEntry | null = null;
+  private showChrome = false;
   private showAnnotations = false;
   private showToc = false;
   private manageToc = false;
@@ -347,6 +348,7 @@ export class NexusReaderView extends ItemView {
     await this.cleanupReaderResources();
     this.activeBook = book;
     this.mode = "reader";
+    this.showChrome = false;
     this.showAnnotations = false;
     this.showToc = false;
     this.manageToc = false;
@@ -400,10 +402,10 @@ export class NexusReaderView extends ItemView {
     const root = this.contentEl;
     root.empty();
 
-    const shell = root.createDiv({ cls: "nr-reader-shell" });
+    const shell = root.createDiv({ cls: "nr-reader-shell is-immersive" });
 
-    // Top bar
-    const top = shell.createDiv({ cls: "nr-reader-top" });
+    // Top floating overlay bar (tap center to toggle, Fanqie Novel style)
+    const top = shell.createDiv({ cls: "nr-reader-top is-chrome-hidden" });
     const left = top.createDiv({ cls: "nr-reader-top-left" });
 
     const backBtn = left.createEl("button", {
@@ -478,11 +480,70 @@ export class NexusReaderView extends ItemView {
     // Middle stage + drawers
     const body = shell.createDiv({ cls: "nr-reader-body" });
     body.createDiv({ cls: "nr-drawer nr-toc-drawer is-hidden" });
-    body.createDiv({ cls: "nr-reader-stage" });
+    const stage = body.createDiv({ cls: "nr-reader-stage" });
     body.createDiv({ cls: "nr-drawer nr-notes-drawer is-hidden" });
 
-    // Bottom pagination bar
-    const bottom = shell.createDiv({ cls: "nr-reader-bottom" });
+    // Tap left 30% -> prev page/chapter, right 30% -> next page/chapter, center 40% -> toggle menus
+    stage.addEventListener("click", (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("a, button, input, textarea")) return;
+      const sel = window.getSelection()?.toString()?.trim();
+      if (sel) return;
+
+      if (this.showToc || this.showAnnotations) {
+        this.showToc = false;
+        this.showAnnotations = false;
+        this.syncDrawers();
+        return;
+      }
+
+      const rect = stage.getBoundingClientRect();
+      const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+
+      if (relX < 0.3) {
+        if (this.showChrome) this.setChromeVisible(false);
+        void this.turnPage(-1);
+      } else if (relX > 0.7) {
+        if (this.showChrome) this.setChromeVisible(false);
+        void this.turnPage(1);
+      } else {
+        this.setChromeVisible(!this.showChrome);
+      }
+    });
+
+    // Horizontal swipe gesture for mobile/iPad page turning
+    let touchStartX = 0;
+    let touchStartY = 0;
+    stage.addEventListener(
+      "touchstart",
+      (e: TouchEvent) => {
+        if (e.touches.length !== 1) return;
+        touchStartX = e.touches[0]!.clientX;
+        touchStartY = e.touches[0]!.clientY;
+      },
+      { passive: true }
+    );
+    stage.addEventListener(
+      "touchend",
+      (e: TouchEvent) => {
+        if (e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0]!.clientX - touchStartX;
+        const dy = e.changedTouches[0]!.clientY - touchStartY;
+        if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+          if (this.showChrome) this.setChromeVisible(false);
+          void this.turnPage(dx < 0 ? 1 : -1);
+        }
+      },
+      { passive: true }
+    );
+
+    // Subtle minimal footer bar always visible (chapter + percent, Fanqie / Kindle style)
+    const miniFooter = shell.createDiv({ cls: "nr-mini-footer" });
+    miniFooter.createSpan({ cls: "nr-mini-footer-left" });
+    miniFooter.createSpan({ cls: "nr-mini-footer-right" });
+
+    // Bottom floating pagination bar (toggled with center tap)
+    const bottom = shell.createDiv({ cls: "nr-reader-bottom is-chrome-hidden" });
     const prevBtn = bottom.createEl("button", {
       cls: "nr-nav-page-btn",
       attr: { type: "button" },
@@ -498,6 +559,57 @@ export class NexusReaderView extends ItemView {
       text: book.format === "pdf" ? "下一页" : "下一章"
     });
     nextBtn.addEventListener("click", () => void this.stepPage(1));
+  }
+
+  private setChromeVisible(visible: boolean): void {
+    this.showChrome = visible;
+    const top = this.contentEl.querySelector<HTMLElement>(".nr-reader-top");
+    const bottom = this.contentEl.querySelector<HTMLElement>(".nr-reader-bottom");
+    top?.toggleClass("is-chrome-hidden", !visible);
+    bottom?.toggleClass("is-chrome-hidden", !visible);
+  }
+
+  /**
+   * Fanqie Novel style smart page turn:
+   * - For PDF: turns directly to prev/next page.
+   * - For EPUB: turns one viewport screen up/down; at top/bottom edge seamlessly switches to prev/next chapter.
+   */
+  private async turnPage(delta: -1 | 1): Promise<void> {
+    if (!this.activeBook) return;
+    if (this.activeBook.format === "pdf") {
+      await this.stepPage(delta);
+      return;
+    }
+
+    const stage = this.contentEl.querySelector<HTMLDivElement>(".nr-reader-stage");
+    if (!stage || !this.epubBook) return;
+
+    const stepPx = Math.max(120, Math.floor(stage.clientHeight * 0.88));
+    const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+
+    if (delta > 0) {
+      if (stage.scrollTop >= maxScroll - 16) {
+        if (this.epubChapterIndex < this.epubBook.chapters.length - 1) {
+          this.epubChapterIndex++;
+          this.renderCurrentEpubChapter(0);
+        } else {
+          new Notice("已经是最后一章了");
+        }
+      } else {
+        stage.scrollTo({ top: Math.min(maxScroll, stage.scrollTop + stepPx), behavior: "smooth" });
+      }
+    } else {
+      if (stage.scrollTop <= 16) {
+        if (this.epubChapterIndex > 0) {
+          this.epubChapterIndex--;
+          this.renderCurrentEpubChapter(1);
+        } else {
+          new Notice("已经是第一章了");
+        }
+      } else {
+        stage.scrollTo({ top: Math.max(0, stage.scrollTop - stepPx), behavior: "smooth" });
+      }
+    }
   }
 
   private async adjustScale(delta: number): Promise<void> {
@@ -539,6 +651,7 @@ export class NexusReaderView extends ItemView {
     if (indicator) {
       const pct = Math.round((this.pdfPage / this.pdfDoc.numPages) * 100);
       indicator.setText(`第 ${this.pdfPage} / ${this.pdfDoc.numPages} 页 (${pct}%)`);
+      this.updateMiniFooter(this.activeBook.title, `${this.pdfPage}/${this.pdfDoc.numPages} · ${pct}%`);
     }
 
     const page = await this.pdfDoc.getPage(this.pdfPage);
@@ -586,6 +699,7 @@ export class NexusReaderView extends ItemView {
     if (indicator) {
       const pct = Math.round(((this.epubChapterIndex + 1) / this.epubBook.chapters.length) * 100);
       indicator.setText(`${chapter.title} · ${this.epubChapterIndex + 1}/${this.epubBook.chapters.length} (${pct}%)`);
+      this.updateMiniFooter(chapter.title, `${pct}%`);
     }
 
     stage.empty();
@@ -712,6 +826,13 @@ export class NexusReaderView extends ItemView {
   // =========================================================
   // TOC, ANNOTATIONS & MARKDOWN EXPORT
   // =========================================================
+
+  private updateMiniFooter(leftText: string, rightText: string): void {
+    const left = this.contentEl.querySelector<HTMLElement>(".nr-mini-footer-left");
+    const right = this.contentEl.querySelector<HTMLElement>(".nr-mini-footer-right");
+    if (left) left.setText(leftText);
+    if (right) right.setText(rightText);
+  }
 
   private syncDrawers(): void {
     const tocEl = this.contentEl.querySelector<HTMLDivElement>(".nr-toc-drawer");
