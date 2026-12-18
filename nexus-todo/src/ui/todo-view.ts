@@ -274,14 +274,6 @@ export class NexusTodoView extends ItemView {
     // Task List Container
     this.taskListEl = main.createDiv({ cls: "nt-task-list" });
 
-    // Mobile Floating Action Button (thumb-friendly bottom-right "+")
-    const fab = root.createEl("button", {
-      cls: "nt-fab nt-mobile-only",
-      attr: { type: "button", "aria-label": "新建任务" }
-    });
-    setIcon(fab, "plus");
-    fab.addEventListener("click", () => this.openQuickAddModal());
-
     this.renderQuickTools();
   }
 
