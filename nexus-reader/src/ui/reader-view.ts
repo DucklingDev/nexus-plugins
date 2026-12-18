@@ -68,10 +68,14 @@ export class NexusReaderView extends ItemView {
   private pdfScale = 1.25;
   private pdfRenderToken = 0;
 
-  // EPUB runtime state
+  // EPUB horizontal pagination runtime state
   private epubBook: ParsedEpubBook | null = null;
   private epubChapterIndex = 0;
+  private epubPageIndex = 0;
+  private epubTotalPages = 1;
+  private epubPageStride = 0;
   private epubBlobUrls: string[] = [];
+  private epubResizeObserver: ResizeObserver | null = null;
 
   private unsubData: (() => void) | null = null;
   private unsubStatus: (() => void) | null = null;
@@ -108,10 +112,10 @@ export class NexusReaderView extends ItemView {
       if ((e.target as HTMLElement)?.tagName === "INPUT" || (e.target as HTMLElement)?.tagName === "TEXTAREA") return;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        void this.stepPage(-1);
+        void this.turnPage(-1);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        void this.stepPage(1);
+        void this.turnPage(1);
       }
     };
     window.addEventListener("keydown", this.keyHandler);
@@ -178,6 +182,8 @@ export class NexusReaderView extends ItemView {
   }
 
   private async cleanupReaderResources(): Promise<void> {
+    this.epubResizeObserver?.disconnect();
+    this.epubResizeObserver = null;
     if (this.pdfDoc?.destroy) {
       try {
         await this.pdfDoc.destroy();
@@ -570,9 +576,10 @@ export class NexusReaderView extends ItemView {
   }
 
   /**
-   * Fanqie Novel style smart page turn:
+   * True horizontal page turning (Fanqie Novel / Apple Books style):
    * - For PDF: turns directly to prev/next page.
-   * - For EPUB: turns one viewport screen up/down; at top/bottom edge seamlessly switches to prev/next chapter.
+   * - For EPUB: turns horizontally across CSS multi-column pages inside the chapter;
+   *   at chapter boundaries seamlessly flips to prev/next chapter.
    */
   private async turnPage(delta: -1 | 1): Promise<void> {
     if (!this.activeBook) return;
@@ -580,34 +587,29 @@ export class NexusReaderView extends ItemView {
       await this.stepPage(delta);
       return;
     }
-
-    const stage = this.contentEl.querySelector<HTMLDivElement>(".nr-reader-stage");
-    if (!stage || !this.epubBook) return;
-
-    const stepPx = Math.max(120, Math.floor(stage.clientHeight * 0.88));
-    const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+    if (!this.epubBook) return;
 
     if (delta > 0) {
-      if (stage.scrollTop >= maxScroll - 16) {
-        if (this.epubChapterIndex < this.epubBook.chapters.length - 1) {
-          this.epubChapterIndex++;
-          this.renderCurrentEpubChapter(0);
-        } else {
-          new Notice("已经是最后一章了");
-        }
+      if (this.epubPageIndex < this.epubTotalPages - 1) {
+        this.epubPageIndex++;
+        this.applyEpubPageTransform(true);
+        this.saveEpubProgress();
+      } else if (this.epubChapterIndex < this.epubBook.chapters.length - 1) {
+        this.epubChapterIndex++;
+        this.renderCurrentEpubChapter(0);
       } else {
-        stage.scrollTo({ top: Math.min(maxScroll, stage.scrollTop + stepPx), behavior: "smooth" });
+        new Notice("已经是最后一页了");
       }
     } else {
-      if (stage.scrollTop <= 16) {
-        if (this.epubChapterIndex > 0) {
-          this.epubChapterIndex--;
-          this.renderCurrentEpubChapter(1);
-        } else {
-          new Notice("已经是第一章了");
-        }
+      if (this.epubPageIndex > 0) {
+        this.epubPageIndex--;
+        this.applyEpubPageTransform(true);
+        this.saveEpubProgress();
+      } else if (this.epubChapterIndex > 0) {
+        this.epubChapterIndex--;
+        this.renderCurrentEpubChapter(1);
       } else {
-        stage.scrollTo({ top: Math.max(0, stage.scrollTop - stepPx), behavior: "smooth" });
+        new Notice("已经是第一页了");
       }
     }
   }
@@ -621,8 +623,12 @@ export class NexusReaderView extends ItemView {
     } else {
       const next = Math.max(13, Math.min(28, this.service.settings.epubFontSize + delta * 1));
       await this.service.updateSettings({ epubFontSize: next });
+      const ratio = this.epubTotalPages > 1 ? this.epubPageIndex / (this.epubTotalPages - 1) : 0;
       const content = this.contentEl.querySelector<HTMLElement>(".nr-epub-article");
-      if (content) content.style.fontSize = `${next}px`;
+      if (content) {
+        content.style.fontSize = `${next}px`;
+        this.layoutEpubColumns(ratio);
+      }
     }
   }
 
@@ -687,28 +693,27 @@ export class NexusReaderView extends ItemView {
     });
   }
 
-  private renderCurrentEpubChapter(initialScrollRatio: number): void {
+  private renderCurrentEpubChapter(initialRatio: number): void {
     if (!this.epubBook || !this.activeBook) return;
     const chapter = this.epubBook.chapters[this.epubChapterIndex];
     if (!chapter) return;
 
+    this.epubResizeObserver?.disconnect();
+    this.epubResizeObserver = null;
+
     const stage = this.contentEl.querySelector<HTMLDivElement>(".nr-reader-stage");
-    const indicator = this.contentEl.querySelector<HTMLSpanElement>(".nr-page-indicator");
     if (!stage) return;
 
-    if (indicator) {
-      const pct = Math.round(((this.epubChapterIndex + 1) / this.epubBook.chapters.length) * 100);
-      indicator.setText(`${chapter.title} · ${this.epubChapterIndex + 1}/${this.epubBook.chapters.length} (${pct}%)`);
-      this.updateMiniFooter(chapter.title, `${pct}%`);
-    }
-
     stage.empty();
+    stage.addClass("is-epub-paginated");
+
     if (chapter.css) {
       const styleEl = stage.createEl("style");
       styleEl.textContent = chapter.css;
     }
 
-    const article = stage.createDiv({ cls: "nr-epub-article" });
+    const viewport = stage.createDiv({ cls: "nr-epub-viewport" });
+    const article = viewport.createDiv({ cls: "nr-epub-article" });
     article.style.fontSize = `${this.service.settings.epubFontSize}px`;
     article.style.lineHeight = String(this.service.settings.epubLineHeight);
 
@@ -722,15 +727,11 @@ export class NexusReaderView extends ItemView {
       .forEach((node) => {
         const id = node.getAttribute("id");
         const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
-        if (id && text) {
-          footnotes.set(id, text);
-        }
+        if (id && text) footnotes.set(id, text);
         node.querySelectorAll("[id]").forEach((child) => {
           const cid = child.getAttribute("id");
           const ctext = (child.textContent ?? "").replace(/\s+/g, " ").trim();
-          if (cid && ctext && !footnotes.has(cid)) {
-            footnotes.set(cid, ctext);
-          }
+          if (cid && ctext && !footnotes.has(cid)) footnotes.set(cid, ctext);
         });
         node.classList.add("nr-epub-footnote-hidden");
       });
@@ -746,11 +747,8 @@ export class NexusReaderView extends ItemView {
           copy.set(bytes);
           const url = URL.createObjectURL(new Blob([copy], { type: guessResourceMime(zipPath) }));
           this.epubBlobUrls.push(url);
-          if (el.tagName.toLowerCase() === "img") {
-            el.setAttribute("src", url);
-          } else {
-            el.setAttribute("href", url);
-          }
+          if (el.tagName.toLowerCase() === "img") el.setAttribute("src", url);
+          else el.setAttribute("href", url);
         }
       }
 
@@ -764,11 +762,8 @@ export class NexusReaderView extends ItemView {
           /footnote|note|icon|inline|duokan-footnote/.test(cls) ||
           alt === "note" ||
           (el.parentElement?.tagName.toLowerCase() === "p" && parentText.length > 0);
-        if (isFootnoteOrInline) {
-          el.classList.add("nr-epub-inline-img");
-        } else {
-          el.classList.add("nr-epub-block-img");
-        }
+        if (isFootnoteOrInline) el.classList.add("nr-epub-inline-img");
+        else el.classList.add("nr-epub-block-img");
       }
     });
 
@@ -790,36 +785,91 @@ export class NexusReaderView extends ItemView {
       });
     });
 
-    window.requestAnimationFrame(() => {
-      const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
-      stage.scrollTop = Math.round(maxScroll * initialScrollRatio);
+    // Re-paginate once images load or viewport resizes
+    article.querySelectorAll("img.nr-epub-block-img").forEach((img) => {
+      img.addEventListener("load", () => {
+        const ratio = this.epubTotalPages > 1 ? this.epubPageIndex / (this.epubTotalPages - 1) : initialRatio;
+        this.layoutEpubColumns(ratio);
+      }, { once: true });
     });
 
-    let scrollTimer = 0;
-    stage.onscroll = () => {
-      clearTimeout(scrollTimer);
-      scrollTimer = window.setTimeout(() => {
-        if (!this.activeBook || !this.epubBook) return;
-        const maxScroll = Math.max(1, stage.scrollHeight - stage.clientHeight);
-        const ratio = Math.max(0, Math.min(1, stage.scrollTop / maxScroll));
-        void this.service.saveProgress({
-          bookPath: this.activeBook.path,
-          title: this.epubBook.title || this.activeBook.title,
-          format: "epub",
-          locationIndex: this.epubChapterIndex,
-          totalUnits: this.epubBook.chapters.length,
-          scrollRatio: ratio
-        });
-      }, 600);
-    };
+    window.requestAnimationFrame(() => {
+      this.layoutEpubColumns(initialRatio);
+      this.saveEpubProgress();
+    });
 
+    if (typeof ResizeObserver !== "undefined") {
+      this.epubResizeObserver = new ResizeObserver(() => {
+        const ratio = this.epubTotalPages > 1 ? this.epubPageIndex / (this.epubTotalPages - 1) : 0;
+        this.layoutEpubColumns(ratio);
+      });
+      this.epubResizeObserver.observe(viewport);
+    }
+  }
+
+  private layoutEpubColumns(targetRatio: number): void {
+    const viewport = this.contentEl.querySelector<HTMLDivElement>(".nr-epub-viewport");
+    const article = this.contentEl.querySelector<HTMLDivElement>(".nr-epub-article");
+    if (!viewport || !article) return;
+
+    const gap = 36;
+    const width = Math.max(240, Math.floor(viewport.clientWidth));
+    const height = Math.max(200, Math.floor(viewport.clientHeight));
+
+    article.style.transition = "none";
+    article.style.height = `${height}px`;
+    article.style.columnWidth = `${width}px`;
+    article.style.columnGap = `${gap}px`;
+    article.style.width = `${width}px`;
+
+    // Force layout calculation so scrollWidth reflects true multi-column page count
+    const totalScrollW = article.scrollWidth;
+    this.epubPageStride = width + gap;
+    this.epubTotalPages = Math.max(1, Math.round((totalScrollW + gap) / this.epubPageStride));
+    const clampedRatio = Math.max(0, Math.min(1, targetRatio));
+    this.epubPageIndex = Math.min(
+      this.epubTotalPages - 1,
+      Math.max(0, Math.round(clampedRatio * (this.epubTotalPages - 1)))
+    );
+
+    this.applyEpubPageTransform(false);
+    this.updateEpubIndicators();
+  }
+
+  private applyEpubPageTransform(animate: boolean): void {
+    const article = this.contentEl.querySelector<HTMLDivElement>(".nr-epub-article");
+    if (!article) return;
+    article.style.transition = animate ? "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)" : "none";
+    article.style.transform = `translateX(-${this.epubPageIndex * this.epubPageStride}px)`;
+    this.updateEpubIndicators();
+  }
+
+  private updateEpubIndicators(): void {
+    if (!this.epubBook) return;
+    const chapter = this.epubBook.chapters[this.epubChapterIndex];
+    if (!chapter) return;
+    const ratio = this.epubTotalPages > 1 ? this.epubPageIndex / (this.epubTotalPages - 1) : 1;
+    const pct = Math.min(
+      100,
+      Math.max(1, Math.round(((this.epubChapterIndex + Math.max(ratio, 0.05)) / this.epubBook.chapters.length) * 100))
+    );
+    const indicator = this.contentEl.querySelector<HTMLSpanElement>(".nr-page-indicator");
+    if (indicator) {
+      indicator.setText(`${chapter.title} · 第 ${this.epubPageIndex + 1}/${this.epubTotalPages} 页 (${pct}%)`);
+    }
+    this.updateMiniFooter(chapter.title, `${this.epubPageIndex + 1}/${this.epubTotalPages} · ${pct}%`);
+  }
+
+  private saveEpubProgress(): void {
+    if (!this.activeBook || !this.epubBook) return;
+    const ratio = this.epubTotalPages > 1 ? this.epubPageIndex / (this.epubTotalPages - 1) : 0;
     void this.service.saveProgress({
       bookPath: this.activeBook.path,
       title: this.epubBook.title || this.activeBook.title,
       format: "epub",
       locationIndex: this.epubChapterIndex,
       totalUnits: this.epubBook.chapters.length,
-      scrollRatio: initialScrollRatio
+      scrollRatio: ratio
     });
   }
 
