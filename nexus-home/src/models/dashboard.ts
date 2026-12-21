@@ -1,11 +1,13 @@
 export interface HomeSettings {
   openOnStartup: boolean;
+  replaceMobileSearchButton: boolean;
   displayName: string;
   inboxMomentsFolder: string;
 }
 
 export const DEFAULT_HOME_SETTINGS: HomeSettings = {
   openOnStartup: false,
+  replaceMobileSearchButton: true,
   displayName: "",
   inboxMomentsFolder: "Nexus/Inbox/Moments"
 };

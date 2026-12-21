@@ -1111,3 +1111,12 @@
 .nh-root.is-mobile .nh-hero-title {
   font-size: 22px;
 }
+
+/* Mobile bottom navbar: replace Search button with Home button */
+.mobile-navbar .nh-hidden-mobile-search {
+  display: none !important;
+}
+
+.mobile-navbar .nh-mobile-home-btn.is-active {
+  color: var(--interactive-accent);
+}

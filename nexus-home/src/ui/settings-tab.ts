@@ -22,6 +22,17 @@ export class NexusHomeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("手机端底部导航栏替换为首页按钮")
+      .setDesc("开启后，将手机端底部悬浮横条中的搜索按钮替换为「首页」按钮，点击一键进入 Nexus Home")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.replaceMobileSearchButton).onChange(async (v) => {
+          this.plugin.settings.replaceMobileSearchButton = v;
+          await this.plugin.saveSettings();
+          this.plugin.syncMobileNavbarHomeButton();
+        })
+      );
+
+    new Setting(containerEl)
       .setName("顶部问候称呼（可选）")
       .setDesc("例如填写你的昵称，顶部将显示「晚上好，昵称」")
       .addText((text) =>

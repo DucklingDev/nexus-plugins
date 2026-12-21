@@ -1,4 +1,4 @@
-import { Notice, Plugin, TFile } from "obsidian";
+import { Notice, Platform, Plugin, TFile, setIcon } from "obsidian";
 import { DashboardService } from "./core/dashboard-service";
 import {
   DEFAULT_HOME_SETTINGS,
@@ -13,6 +13,9 @@ export default class NexusHomePlugin extends Plugin {
   settings: HomeSettings = { ...DEFAULT_HOME_SETTINGS };
   service!: DashboardService;
   private sdkPollTimer: number | null = null;
+  private navbarObserver: MutationObserver | null = null;
+  private patchedSearchBtn: HTMLElement | null = null;
+  private injectedHomeBtn: HTMLElement | null = null;
 
   async onload(): Promise<void> {
     const saved = (await this.loadData()) as Partial<HomeSettings> | null;
@@ -83,15 +86,134 @@ export default class NexusHomePlugin extends Plugin {
       if (this.settings.openOnStartup) {
         void this.activateView();
       }
+      this.syncMobileNavbarHomeButton();
     });
+
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        this.syncMobileNavbarHomeButton();
+        this.updateMobileHomeButtonActive();
+      })
+    );
+
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        this.syncMobileNavbarHomeButton();
+      })
+    );
   }
 
   onunload(): void {
+    this.restoreMobileNavbarSearchButton();
     if (this.sdkPollTimer !== null) {
       window.clearInterval(this.sdkPollTimer);
       this.sdkPollTimer = null;
     }
     this.service?.destroy();
+  }
+
+  syncMobileNavbarHomeButton(): void {
+    if (!Platform.isMobile || !this.settings.replaceMobileSearchButton) {
+      this.restoreMobileNavbarSearchButton();
+      return;
+    }
+
+    const navbar = document.querySelector<HTMLElement>(".mobile-navbar");
+    if (!navbar) {
+      this.observeNavbarTarget(document.body);
+      return;
+    }
+
+    const searchBtn = this.findMobileSearchButton(navbar);
+    if (!searchBtn) {
+      this.observeNavbarTarget(navbar);
+      return;
+    }
+
+    if (
+      this.injectedHomeBtn &&
+      this.injectedHomeBtn.isConnected &&
+      this.patchedSearchBtn === searchBtn &&
+      searchBtn.classList.contains("nh-hidden-mobile-search")
+    ) {
+      this.updateMobileHomeButtonActive();
+      return;
+    }
+
+    // Remove any stale injected home buttons first
+    navbar.querySelectorAll(".nh-mobile-home-btn").forEach((el) => el.remove());
+
+    searchBtn.classList.add("nh-hidden-mobile-search");
+
+    const homeBtn = document.createElement("div");
+    homeBtn.className = "mobile-navbar-action clickable-icon nh-mobile-home-btn";
+    homeBtn.setAttribute("aria-label", "首页");
+    setIcon(homeBtn, "home");
+    homeBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void this.activateView();
+    });
+
+    searchBtn.insertAdjacentElement("beforebegin", homeBtn);
+    this.patchedSearchBtn = searchBtn;
+    this.injectedHomeBtn = homeBtn;
+    this.updateMobileHomeButtonActive();
+    this.observeNavbarTarget(navbar);
+  }
+
+  private findMobileSearchButton(navbar: HTMLElement): HTMLElement | null {
+    const direct =
+      navbar.querySelector<HTMLElement>(".mobile-navbar-action-quick-switcher") ??
+      navbar.querySelector<HTMLElement>(".mobile-navbar-action-search");
+    if (direct && !direct.classList.contains("nh-mobile-home-btn")) {
+      return direct;
+    }
+
+    const actions = navbar.querySelectorAll<HTMLElement>(
+      ".mobile-navbar-action:not(.nh-mobile-home-btn)"
+    );
+    for (const el of Array.from(actions)) {
+      const svg = el.querySelector("svg");
+      const svgClass = svg?.getAttribute("class") ?? "";
+      if (/\blucide-search\b|\blucide-magnifying-glass\b/i.test(svgClass)) {
+        return el;
+      }
+      const label = `${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""}`;
+      if (/search|quick switcher|搜索|快速切换/i.test(label)) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  private observeNavbarTarget(target: HTMLElement): void {
+    if (this.navbarObserver) {
+      this.navbarObserver.disconnect();
+    }
+    this.navbarObserver = new MutationObserver(() => {
+      this.syncMobileNavbarHomeButton();
+    });
+    this.navbarObserver.observe(target, { childList: true, subtree: true });
+  }
+
+  private updateMobileHomeButtonActive(): void {
+    if (!this.injectedHomeBtn) return;
+    const activeType = this.app.workspace.activeLeaf?.view?.getViewType();
+    this.injectedHomeBtn.classList.toggle("is-active", activeType === VIEW_TYPE_NEXUS_HOME);
+  }
+
+  private restoreMobileNavbarSearchButton(): void {
+    if (this.navbarObserver) {
+      this.navbarObserver.disconnect();
+      this.navbarObserver = null;
+    }
+    document.querySelectorAll(".nh-mobile-home-btn").forEach((el) => el.remove());
+    document
+      .querySelectorAll(".nh-hidden-mobile-search")
+      .forEach((el) => el.classList.remove("nh-hidden-mobile-search"));
+    this.patchedSearchBtn = null;
+    this.injectedHomeBtn = null;
   }
 
   async saveSettings(): Promise<void> {
