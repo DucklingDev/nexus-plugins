@@ -1,7 +1,7 @@
 {
   "id": "nexus-todo",
   "name": "Nexus Todo",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "minAppVersion": "1.6.0",
   "description": "A clean, fast, cross-device task & todo manager for Obsidian powered by Nexus Sync.",
   "author": "Nexus",

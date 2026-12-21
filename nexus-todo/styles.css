@@ -1049,6 +1049,73 @@
   font-size: 15.5px;
   font-weight: 700;
   word-break: break-word;
+  cursor: pointer;
+}
+
+.nt-goal-collapse-btn {
+  width: 24px !important;
+  min-width: 24px !important;
+  height: 24px !important;
+  min-height: 24px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer;
+  box-shadow: none !important;
+  flex-shrink: 0;
+}
+
+.nt-goal-collapse-btn:hover {
+  background: var(--background-modifier-hover) !important;
+  color: var(--text-normal) !important;
+}
+
+.nt-goal-collapse-btn svg {
+  width: 15px !important;
+  height: 15px !important;
+  display: block;
+}
+
+.nt-goal-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+  cursor: grab;
+  opacity: 0.45;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease;
+}
+
+.nt-goal-task-row:hover .nt-goal-drag-handle {
+  opacity: 1;
+}
+
+.nt-goal-drag-handle svg {
+  width: 13px;
+  height: 13px;
+}
+
+.nt-goal-task-row {
+  border-radius: 7px;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.nt-goal-task-row.is-dragging {
+  opacity: 0.4;
+}
+
+.nt-goal-task-row.is-drop-before {
+  box-shadow: inset 0 2px 0 0 var(--interactive-accent);
+}
+
+.nt-goal-task-row.is-drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--interactive-accent);
 }
 
 .nt-goal-edit-btn {

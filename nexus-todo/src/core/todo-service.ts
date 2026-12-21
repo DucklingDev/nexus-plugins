@@ -568,9 +568,43 @@ export class TodoService {
   }
 
   getGoalTasks(goalId: string): TodoTask[] {
+    const goal = this.getGoalById(goalId);
+    const rank = new Map<string, number>();
+    if (Array.isArray(goal?.taskOrder)) {
+      goal.taskOrder.forEach((id, idx) => {
+        if (!rank.has(id)) rank.set(id, idx);
+      });
+    }
     return this.getAllActiveTasks()
       .filter((t) => t.goalId === goalId)
-      .sort((a, b) => Number(a.completed) - Number(b.completed) || b.createdAt - a.createdAt);
+      .sort((a, b) => {
+        const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        if (ra !== rb) return ra - rb;
+        return a.createdAt - b.createdAt;
+      });
+  }
+
+  async reorderGoalTasks(goalId: string, orderedTaskIds: string[]): Promise<void> {
+    const existing = this.getGoalById(goalId);
+    if (!existing) return;
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const id of orderedTaskIds) {
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    const updated: TodoGoal = {
+      ...existing,
+      taskOrder: unique,
+      updatedAt: nextTimestamp(existing.updatedAt)
+    };
+    this.goals.set(goalId, updated);
+    await this.persistLocal();
+    this.emitData();
+    await this.pushRecordToSdk(goalStorageKey(goalId), updated);
   }
 
   getGoalProgress(goalId: string): GoalProgressInfo {

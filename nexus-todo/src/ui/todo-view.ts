@@ -38,6 +38,7 @@ export class NexusTodoView extends ItemView {
   private showMobileSearch = false;
   private quickPriority: TaskPriority = 0;
   private quickDueDate = "";
+  private collapsedGoals = new Set<string>();
   private unsubData: (() => void) | null = null;
   private unsubStatus: (() => void) | null = null;
 
@@ -539,15 +540,33 @@ export class NexusTodoView extends ItemView {
     const progress = this.service.getGoalProgress(goal.id);
     const linkedTasks = this.service.getGoalTasks(goal.id);
     const focusMinutes = this.service.getGoalFocusMinutes(goal.id);
+    const isCollapsed = this.collapsedGoals.has(goal.id);
 
-    const card = parent.createDiv({ cls: "nt-goal-card" });
+    const card = parent.createDiv({ cls: `nt-goal-card${isCollapsed ? " is-collapsed" : ""}` });
     card.style.borderLeftColor = goal.color;
 
     const head = card.createDiv({ cls: "nt-goal-head" });
     const headLeft = head.createDiv({ cls: "nt-goal-head-left" });
+
+    const collapseBtn = headLeft.createEl("button", {
+      cls: "nt-goal-collapse-btn",
+      attr: { type: "button", title: isCollapsed ? "展开子任务" : "折叠子任务" }
+    });
+    setIcon(collapseBtn, isCollapsed ? "chevron-right" : "chevron-down");
+    const toggleCollapse = () => {
+      if (this.collapsedGoals.has(goal.id)) this.collapsedGoals.delete(goal.id);
+      else this.collapsedGoals.add(goal.id);
+      this.renderGoalsView();
+    };
+    collapseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleCollapse();
+    });
+
     const dot = headLeft.createSpan({ cls: "nt-goal-dot" });
     dot.style.backgroundColor = goal.color;
-    headLeft.createSpan({ cls: "nt-goal-title", text: goal.title });
+    const titleEl = headLeft.createSpan({ cls: "nt-goal-title", text: goal.title });
+    titleEl.addEventListener("click", toggleCollapse);
 
     const headRight = head.createDiv({ cls: "nt-goal-head-right" });
     const editBtn = headRight.createEl("button", {
@@ -555,11 +574,12 @@ export class NexusTodoView extends ItemView {
       attr: { type: "button", title: "编辑长期目标" },
       text: "编辑"
     });
-    editBtn.addEventListener("click", () => {
+    editBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
       new GoalEditorModal(this.app, this.service, goal).open();
     });
 
-    if (goal.notes) {
+    if (goal.notes && !isCollapsed) {
       card.createDiv({ cls: "nt-goal-notes", text: goal.notes });
     }
 
@@ -590,13 +610,32 @@ export class NexusTodoView extends ItemView {
     fill.style.backgroundColor = goal.color;
     progRow.createSpan({ cls: "nt-goal-prog-pct", text: `${progress.percent}%` });
 
-    // Linked subtasks list
+    if (isCollapsed) return;
+
+    // Linked subtasks list with drag-and-drop reordering
     if (linkedTasks.length > 0) {
       const subList = card.createDiv({ cls: "nt-goal-tasks" });
+      let draggedTaskId: string | null = null;
+      let activeDropRow: HTMLElement | null = null;
+      let activeDropPos: "before" | "after" | null = null;
+
+      const clearDrop = () => {
+        if (activeDropRow) {
+          activeDropRow.removeClass("is-drop-before", "is-drop-after");
+        }
+        activeDropRow = null;
+        activeDropPos = null;
+      };
+
       for (const task of linkedTasks) {
         const tRow = subList.createDiv({
-          cls: `nt-goal-task-row${task.completed ? " is-completed" : ""}`
+          cls: `nt-goal-task-row${task.completed ? " is-completed" : ""}`,
+          attr: { draggable: "true" }
         });
+
+        const grip = tRow.createSpan({ cls: "nt-goal-drag-handle", attr: { title: "拖动排序" } });
+        setIcon(grip, "grip-vertical");
+
         const chk = tRow.createEl("button", {
           cls: `nt-check-btn is-sm is-p${task.priority}${task.completed ? " is-checked" : ""}`,
           attr: { type: "button" }
@@ -609,6 +648,49 @@ export class NexusTodoView extends ItemView {
         const tTitle = tRow.createSpan({ cls: "nt-goal-task-title", text: task.title });
         tTitle.addEventListener("click", () => {
           new TaskEditorModal(this.app, this.service, { mode: "edit", task }).open();
+        });
+
+        tRow.addEventListener("dragstart", (e: DragEvent) => {
+          draggedTaskId = task.id;
+          tRow.addClass("is-dragging");
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", task.id);
+          }
+        });
+
+        tRow.addEventListener("dragover", (e: DragEvent) => {
+          if (!draggedTaskId || draggedTaskId === task.id) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+          const rect = tRow.getBoundingClientRect();
+          const pos: "before" | "after" = e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+          if (activeDropRow !== tRow || activeDropPos !== pos) {
+            clearDrop();
+            activeDropRow = tRow;
+            activeDropPos = pos;
+            tRow.addClass(pos === "before" ? "is-drop-before" : "is-drop-after");
+          }
+        });
+
+        tRow.addEventListener("drop", (e: DragEvent) => {
+          if (!draggedTaskId || draggedTaskId === task.id || !activeDropPos) return;
+          e.preventDefault();
+          const ids = linkedTasks.map((t) => t.id).filter((id) => id !== draggedTaskId);
+          const targetIdx = ids.indexOf(task.id);
+          if (targetIdx >= 0) {
+            const insertIdx = activeDropPos === "before" ? targetIdx : targetIdx + 1;
+            ids.splice(insertIdx, 0, draggedTaskId);
+            clearDrop();
+            draggedTaskId = null;
+            void this.service.reorderGoalTasks(goal.id, ids);
+          }
+        });
+
+        tRow.addEventListener("dragend", () => {
+          tRow.removeClass("is-dragging");
+          clearDrop();
+          draggedTaskId = null;
         });
       }
     }

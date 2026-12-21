@@ -23,6 +23,8 @@ export interface TodoGoal {
   targetDate: string | null;
   /** Manual progress 0..100 used when no Todo tasks are linked */
   manualProgress: number;
+  /** Custom drag-and-drop order of linked subtask IDs */
+  taskOrder?: string[];
   archived: boolean;
   createdAt: number;
   updatedAt: number;
