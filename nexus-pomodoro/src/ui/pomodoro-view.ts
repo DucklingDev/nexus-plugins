@@ -119,7 +119,7 @@ export class NexusPomodoroView extends ItemView {
     const scroll = root.createDiv({ cls: "np-scroll" });
     const container = scroll.createDiv({ cls: "np-container" });
 
-    // Top Header
+    // Top Header (full width)
     const header = container.createDiv({ cls: "np-header" });
     const titleWrap = header.createDiv({ cls: "np-title-wrap" });
     titleWrap.createEl("h2", { cls: "np-title", text: "番茄时钟" });
@@ -134,8 +134,13 @@ export class NexusPomodoroView extends ItemView {
       void this.service.updateSettings({ soundEnabled: !this.service.settings.soundEnabled });
     });
 
+    // Responsive 2-column workspace on Desktop / iPad Landscape, 1-column on Mobile
+    const workspace = container.createDiv({ cls: "np-workspace" });
+    const leftCol = workspace.createDiv({ cls: "np-col-timer" });
+    const rightCol = workspace.createDiv({ cls: "np-col-stats" });
+
     // Mode Segmented Control
-    const modeBar = container.createDiv({ cls: "np-mode-bar" });
+    const modeBar = leftCol.createDiv({ cls: "np-mode-bar" });
     const modes: Array<{ id: PomodoroMode; label: string }> = [
       { id: "focus", label: "专注" },
       { id: "shortBreak", label: "短休息" },
@@ -155,7 +160,7 @@ export class NexusPomodoroView extends ItemView {
     }
 
     // Main Timer Card
-    const card = container.createDiv({ cls: "np-timer-card" });
+    const card = leftCol.createDiv({ cls: "np-timer-card" });
     this.timerCardEl = card;
 
     const ringWrap = card.createDiv({ cls: "np-ring-wrap" });
@@ -218,8 +223,8 @@ export class NexusPomodoroView extends ItemView {
       void this.service.skipPhase();
     });
 
-    // --- Detailed Statistics Section ---
-    const statsHeader = container.createDiv({ cls: "np-stats-header" });
+    // --- Detailed Statistics Section (Right Column on Desktop) ---
+    const statsHeader = rightCol.createDiv({ cls: "np-stats-header" });
     statsHeader.createDiv({ cls: "np-stats-heading", text: "数据统计" });
     const rangeBar = statsHeader.createDiv({ cls: "np-range-bar" });
     const ranges: Array<{ id: StatsRange; label: string }> = [
@@ -246,27 +251,29 @@ export class NexusPomodoroView extends ItemView {
     }
 
     // 1. KPI Summary Strip
-    this.statsWrapEl = container.createDiv({ cls: "np-stats-grid" });
+    this.statsWrapEl = rightCol.createDiv({ cls: "np-stats-grid" });
 
-    // 2. Focus Distribution by Folder / Todo / Custom Target
-    const breakdownCard = container.createDiv({ cls: "np-section-card" });
-    breakdownCard.createDiv({ cls: "np-section-title", text: "专注分布（文件夹 / Todo / 主题）" });
-    this.breakdownWrapEl = breakdownCard.createDiv({ cls: "np-breakdown-list" });
+    // 2. Charts 2-column sub-grid on wide desktop (Trend + Rhythm side by side)
+    const chartsGrid = rightCol.createDiv({ cls: "np-charts-grid" });
 
-    // 3. Trend Bar Chart Card
-    const chartCard = container.createDiv({ cls: "np-section-card" });
+    const chartCard = chartsGrid.createDiv({ cls: "np-section-card" });
     this.trendTitleEl = chartCard.createDiv({ cls: "np-section-title", text: "近 7 天专注趋势" });
     this.chartWrapEl = chartCard.createDiv({ cls: "np-chart-wrap" });
 
-    // 4. Time-of-Day Rhythm Card
-    const rhythmCard = container.createDiv({ cls: "np-section-card" });
+    const rhythmCard = chartsGrid.createDiv({ cls: "np-section-card" });
     const rhythmHead = rhythmCard.createDiv({ cls: "np-section-head" });
     rhythmHead.createDiv({ cls: "np-section-title", text: "专注时段分布" });
     this.rhythmPeakEl = rhythmHead.createSpan({ cls: "np-section-badge" });
     this.rhythmWrapEl = rhythmCard.createDiv({ cls: "np-rhythm-grid" });
 
-    // 5. Filtered Session Log Card
-    const logCard = container.createDiv({ cls: "np-section-card" });
+    // 3. Distribution + Session Log 2-column sub-grid on wide desktop
+    const detailsGrid = rightCol.createDiv({ cls: "np-details-grid" });
+
+    const breakdownCard = detailsGrid.createDiv({ cls: "np-section-card" });
+    breakdownCard.createDiv({ cls: "np-section-title", text: "专注分布（文件夹 / Todo / 主题）" });
+    this.breakdownWrapEl = breakdownCard.createDiv({ cls: "np-breakdown-list" });
+
+    const logCard = detailsGrid.createDiv({ cls: "np-section-card" });
     this.logTitleEl = logCard.createDiv({ cls: "np-section-title", text: "专注明细" });
     this.logWrapEl = logCard.createDiv({ cls: "np-log-list" });
   }
