@@ -16,8 +16,8 @@ export default class NexusHomePlugin extends Plugin {
   private navbarObserver: MutationObserver | null = null;
   private patchedSearchBtn: HTMLElement | null = null;
   private injectedHomeBtn: HTMLElement | null = null;
-  private savedMobileQuickAction: unknown = undefined;
-  private hasModifiedQuickAction = false;
+  private savedMobilePullAction: unknown = undefined;
+  private hasModifiedPullAction = false;
 
   async onload(): Promise<void> {
     const saved = (await this.loadData()) as Partial<HomeSettings> | null;
@@ -82,6 +82,14 @@ export default class NexusHomePlugin extends Plugin {
       callback: () => void this.activateView()
     });
 
+    this.addCommand({
+      id: "noop-pull-action",
+      name: "空操作（用于禁用手机端下拉快捷方式）",
+      callback: () => {
+        // intentionally no-op
+      }
+    });
+
     this.addSettingTab(new NexusHomeSettingTab(this.app, this));
 
     this.app.workspace.onLayoutReady(() => {
@@ -117,6 +125,8 @@ export default class NexusHomePlugin extends Plugin {
 
   syncMobilePullAction(): void {
     if (!Platform.isMobile) return;
+    const NOOP_CMD_ID = "nexus-home:noop-pull-action";
+
     if (this.settings.disableMobilePullAction) {
       document.body.classList.add("nh-disable-pull-action");
       try {
@@ -125,13 +135,18 @@ export default class NexusHomePlugin extends Plugin {
           setConfig?: (key: string, value: unknown) => void;
         };
         if (typeof vaultAny.getConfig === "function" && typeof vaultAny.setConfig === "function") {
-          const current = vaultAny.getConfig("mobileQuickAction");
-          if (current !== "") {
-            if (!this.hasModifiedQuickAction) {
-              this.savedMobileQuickAction = current;
-              this.hasModifiedQuickAction = true;
+          // Clean up wrong key from v1.2.4 if present
+          if (vaultAny.getConfig("mobileQuickAction") === "") {
+            vaultAny.setConfig("mobileQuickAction", undefined);
+          }
+
+          const current = vaultAny.getConfig("mobilePullAction");
+          if (current !== NOOP_CMD_ID) {
+            if (!this.hasModifiedPullAction) {
+              this.savedMobilePullAction = current;
+              this.hasModifiedPullAction = true;
             }
-            vaultAny.setConfig("mobileQuickAction", "");
+            vaultAny.setConfig("mobilePullAction", NOOP_CMD_ID);
           }
         }
       } catch {
@@ -144,18 +159,18 @@ export default class NexusHomePlugin extends Plugin {
 
   private restoreMobilePullAction(): void {
     document.body.classList.remove("nh-disable-pull-action");
-    if (!this.hasModifiedQuickAction) return;
+    if (!this.hasModifiedPullAction) return;
     try {
       const vaultAny = this.app.vault as unknown as {
         setConfig?: (key: string, value: unknown) => void;
       };
       if (typeof vaultAny.setConfig === "function") {
-        vaultAny.setConfig("mobileQuickAction", this.savedMobileQuickAction);
+        vaultAny.setConfig("mobilePullAction", this.savedMobilePullAction);
       }
     } catch {
       // ignore
     }
-    this.hasModifiedQuickAction = false;
+    this.hasModifiedPullAction = false;
   }
 
   syncMobileNavbarHomeButton(): void {

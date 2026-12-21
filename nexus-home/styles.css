@@ -1130,8 +1130,10 @@
 
 /* Disable mobile pull-down quick action pill */
 body.nh-disable-pull-action .pull-action,
+body.nh-disable-pull-action .pull-down-action,
 body.nh-disable-pull-action .mobile-pull-action {
   display: none !important;
+  opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
 }
