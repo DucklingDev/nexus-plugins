@@ -426,6 +426,9 @@ export class DashboardService {
       const isToday = Boolean(dueDate && dueDate === todayStr);
       if (isOverdue) overdueCount++;
 
+      // "今日待办" strictly shows tasks due today or overdue (matching Nexus Todo's Today view)
+      if (!isToday && !isOverdue) continue;
+
       const listInfo = lists.get(typeof t.listId === "string" ? t.listId : "inbox") ?? {
         name: "收集箱",
         color: "#6366f1"
@@ -444,13 +447,9 @@ export class DashboardService {
       });
     }
 
-    // Show overdue + today tasks first; if fewer than 6, fill with upcoming/high-priority tasks
     candidateTasks.sort((a, b) => {
       if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
-      if (a.isToday !== b.isToday) return a.isToday ? -1 : 1;
       if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
-      if (a.dueDate && !b.dueDate) return -1;
-      if (!a.dueDate && b.dueDate) return 1;
       return b.priority - a.priority;
     });
 

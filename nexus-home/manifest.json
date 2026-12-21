@@ -1,7 +1,7 @@
 {
   "id": "nexus-home",
   "name": "Nexus Home",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "minAppVersion": "1.6.0",
   "description": "Unified Bento personal dashboard aggregating Nexus Todo, Goals, Pomodoro, Reader, Bookmarks, and Inbox.",
   "author": "Nexus",
