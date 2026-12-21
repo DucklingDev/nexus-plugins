@@ -16,6 +16,8 @@ export default class NexusHomePlugin extends Plugin {
   private navbarObserver: MutationObserver | null = null;
   private patchedSearchBtn: HTMLElement | null = null;
   private injectedHomeBtn: HTMLElement | null = null;
+  private savedMobileQuickAction: unknown = undefined;
+  private hasModifiedQuickAction = false;
 
   async onload(): Promise<void> {
     const saved = (await this.loadData()) as Partial<HomeSettings> | null;
@@ -87,12 +89,12 @@ export default class NexusHomePlugin extends Plugin {
         void this.activateView();
       }
       this.syncMobileNavbarHomeButton();
+      this.syncMobilePullAction();
     });
 
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", () => {
         this.syncMobileNavbarHomeButton();
-        this.updateMobileHomeButtonActive();
       })
     );
 
@@ -105,11 +107,55 @@ export default class NexusHomePlugin extends Plugin {
 
   onunload(): void {
     this.restoreMobileNavbarSearchButton();
+    this.restoreMobilePullAction();
     if (this.sdkPollTimer !== null) {
       window.clearInterval(this.sdkPollTimer);
       this.sdkPollTimer = null;
     }
     this.service?.destroy();
+  }
+
+  syncMobilePullAction(): void {
+    if (!Platform.isMobile) return;
+    if (this.settings.disableMobilePullAction) {
+      document.body.classList.add("nh-disable-pull-action");
+      try {
+        const vaultAny = this.app.vault as unknown as {
+          getConfig?: (key: string) => unknown;
+          setConfig?: (key: string, value: unknown) => void;
+        };
+        if (typeof vaultAny.getConfig === "function" && typeof vaultAny.setConfig === "function") {
+          const current = vaultAny.getConfig("mobileQuickAction");
+          if (current !== "") {
+            if (!this.hasModifiedQuickAction) {
+              this.savedMobileQuickAction = current;
+              this.hasModifiedQuickAction = true;
+            }
+            vaultAny.setConfig("mobileQuickAction", "");
+          }
+        }
+      } catch {
+        // ignore if private config API unavailable
+      }
+    } else {
+      this.restoreMobilePullAction();
+    }
+  }
+
+  private restoreMobilePullAction(): void {
+    document.body.classList.remove("nh-disable-pull-action");
+    if (!this.hasModifiedQuickAction) return;
+    try {
+      const vaultAny = this.app.vault as unknown as {
+        setConfig?: (key: string, value: unknown) => void;
+      };
+      if (typeof vaultAny.setConfig === "function") {
+        vaultAny.setConfig("mobileQuickAction", this.savedMobileQuickAction);
+      }
+    } catch {
+      // ignore
+    }
+    this.hasModifiedQuickAction = false;
   }
 
   syncMobileNavbarHomeButton(): void {
@@ -155,7 +201,6 @@ export default class NexusHomePlugin extends Plugin {
           this.patchedSearchBtn = searchBtn;
           this.injectedHomeBtn = homeBtn;
         }
-        this.updateMobileHomeButtonActive();
       }
     } else {
       navbar.querySelectorAll(".nh-mobile-home-btn").forEach((el) => el.remove());
@@ -235,12 +280,6 @@ export default class NexusHomePlugin extends Plugin {
       this.syncMobileNavbarHomeButton();
     });
     this.navbarObserver.observe(target, { childList: true, subtree: true });
-  }
-
-  private updateMobileHomeButtonActive(): void {
-    if (!this.injectedHomeBtn) return;
-    const activeType = this.app.workspace.activeLeaf?.view?.getViewType();
-    this.injectedHomeBtn.classList.toggle("is-active", activeType === VIEW_TYPE_NEXUS_HOME);
   }
 
   private restoreMobileNavbarSearchButton(): void {

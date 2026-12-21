@@ -1118,6 +1118,20 @@
   display: none !important;
 }
 
+.mobile-navbar .nh-mobile-home-btn,
+.mobile-navbar .nh-mobile-home-btn:hover,
+.mobile-navbar .nh-mobile-home-btn:active,
 .mobile-navbar .nh-mobile-home-btn.is-active {
-  color: var(--interactive-accent);
+  background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--icon-color, var(--text-muted)) !important;
+}
+
+/* Disable mobile pull-down quick action pill */
+body.nh-disable-pull-action .pull-action,
+body.nh-disable-pull-action .mobile-pull-action {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }

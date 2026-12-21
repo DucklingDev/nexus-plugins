@@ -44,6 +44,17 @@ export class NexusHomeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("禁用手机端下拉快捷操作")
+      .setDesc("开启后，禁止在手机端顶部下拉触发快捷命令面板")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.disableMobilePullAction).onChange(async (v) => {
+          this.plugin.settings.disableMobilePullAction = v;
+          await this.plugin.saveSettings();
+          this.plugin.syncMobilePullAction();
+        })
+      );
+
+    new Setting(containerEl)
       .setName("顶部问候称呼（可选）")
       .setDesc("例如填写你的昵称，顶部将显示「晚上好，昵称」")
       .addText((text) =>
