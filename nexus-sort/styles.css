@@ -1,0 +1,42 @@
+/* Crisp drag-and-drop insertion line indicator inside Obsidian's native File Explorer */
+.nav-file-title.ns-drop-before,
+.nav-folder-title.ns-drop-before {
+  position: relative;
+  box-shadow: inset 0 2px 0 0 var(--interactive-accent) !important;
+  border-radius: 4px;
+}
+
+.nav-file-title.ns-drop-after,
+.nav-folder-title.ns-drop-after {
+  position: relative;
+  box-shadow: inset 0 -2px 0 0 var(--interactive-accent) !important;
+  border-radius: 4px;
+}
+
+.nav-file-title.ns-drop-before::before,
+.nav-folder-title.ns-drop-before::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--interactive-accent);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.nav-file-title.ns-drop-after::after,
+.nav-folder-title.ns-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  bottom: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--interactive-accent);
+  pointer-events: none;
+  z-index: 5;
+}

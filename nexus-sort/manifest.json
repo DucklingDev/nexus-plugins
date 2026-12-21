@@ -1,0 +1,9 @@
+{
+  "id": "nexus-sort",
+  "name": "Nexus Sort",
+  "version": "1.0.0",
+  "minAppVersion": "1.6.0",
+  "description": "Drag-and-drop custom file and folder ordering for Obsidian's File Explorer with real-time cross-device Nexus Sync.",
+  "author": "Nexus",
+  "isDesktopOnly": false
+}
