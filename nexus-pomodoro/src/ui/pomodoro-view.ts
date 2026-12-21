@@ -1,14 +1,14 @@
-import { ItemView, Platform, type WorkspaceLeaf, setIcon } from "obsidian";
+import { ItemView, Notice, Platform, type WorkspaceLeaf, setIcon } from "obsidian";
 import type { PomodoroService } from "../core/pomodoro-service";
 import {
   type FocusTargetType,
-  type PomodoroMode,
   type StatsRange,
+  type TimerMode,
   formatCountdown,
   formatMinutesLabel,
   formatShortDate,
-  formatTimeHm,
-  modeTitle
+  formatStopwatch,
+  formatTimeHm
 } from "../models/pomodoro";
 import { FocusTargetModal } from "./target-picker-modal";
 
@@ -37,14 +37,16 @@ export class NexusPomodoroView extends ItemView {
 
   // Live DOM handles
   private syncPillEl: HTMLSpanElement | null = null;
-  private modeBtns = new Map<PomodoroMode, HTMLButtonElement>();
+  private modeBtns = new Map<TimerMode, HTMLButtonElement>();
   private rangeBtns = new Map<StatsRange, HTMLButtonElement>();
   private ringProgressEl: SVGCircleElement | null = null;
   private timeTextEl: HTMLDivElement | null = null;
   private phaseHintEl: HTMLDivElement | null = null;
   private cycleDotsEl: HTMLDivElement | null = null;
+  private modeConfigEl: HTMLDivElement | null = null;
   private targetPillWrapEl: HTMLDivElement | null = null;
   private primaryBtnEl: HTMLButtonElement | null = null;
+  private rightCtrlBtnEl: HTMLButtonElement | null = null;
   private soundBtnEl: HTMLButtonElement | null = null;
   private statsWrapEl: HTMLDivElement | null = null;
   private breakdownWrapEl: HTMLDivElement | null = null;
@@ -119,7 +121,7 @@ export class NexusPomodoroView extends ItemView {
     const scroll = root.createDiv({ cls: "np-scroll" });
     const container = scroll.createDiv({ cls: "np-container" });
 
-    // Top Header (full width)
+    // Top Header
     const header = container.createDiv({ cls: "np-header" });
     const titleWrap = header.createDiv({ cls: "np-title-wrap" });
     titleWrap.createEl("h2", { cls: "np-title", text: "番茄时钟" });
@@ -134,17 +136,17 @@ export class NexusPomodoroView extends ItemView {
       void this.service.updateSettings({ soundEnabled: !this.service.settings.soundEnabled });
     });
 
-    // Responsive 2-column workspace on Desktop / iPad Landscape, 1-column on Mobile
+    // Responsive 2-column workspace on Desktop, 1-column on Mobile
     const workspace = container.createDiv({ cls: "np-workspace" });
     const leftCol = workspace.createDiv({ cls: "np-col-timer" });
     const rightCol = workspace.createDiv({ cls: "np-col-stats" });
 
-    // Mode Segmented Control
+    // 3 Mode Switcher: 番茄计时 / 倒计时 / 正计时
     const modeBar = leftCol.createDiv({ cls: "np-mode-bar" });
-    const modes: Array<{ id: PomodoroMode; label: string }> = [
-      { id: "focus", label: "专注" },
-      { id: "shortBreak", label: "短休息" },
-      { id: "longBreak", label: "长休息" }
+    const modes: Array<{ id: TimerMode; label: string }> = [
+      { id: "pomodoro", label: "番茄计时" },
+      { id: "countdown", label: "倒计时" },
+      { id: "stopwatch", label: "正计时" }
     ];
     this.modeBtns.clear();
     for (const m of modes) {
@@ -188,10 +190,13 @@ export class NexusPomodoroView extends ItemView {
 
     const center = ringWrap.createDiv({ cls: "np-ring-center" });
     this.timeTextEl = center.createDiv({ cls: "np-time-text", text: "25:00" });
-    this.phaseHintEl = center.createDiv({ cls: "np-phase-hint", text: "准备专注" });
+    this.phaseHintEl = center.createDiv({ cls: "np-phase-hint", text: "第 1 / 4 组" });
     this.cycleDotsEl = center.createDiv({ cls: "np-cycle-dots" });
 
-    // Focus Target Selector Pill (Folder / Todo Task / Custom)
+    // Mode-specific inline configuration (Sets picker for Pomodoro, Duration picker for Countdown)
+    this.modeConfigEl = card.createDiv({ cls: "np-mode-config" });
+
+    // Focus Target Selector Pill (Folder / Todo Task / Custom) — available in all 3 modes
     this.targetPillWrapEl = card.createDiv({ cls: "np-target-bar" });
 
     // Primary Controls Row
@@ -199,7 +204,7 @@ export class NexusPomodoroView extends ItemView {
 
     const resetBtn = controls.createEl("button", {
       cls: "np-secondary-btn",
-      attr: { type: "button", title: "重置当前阶段" }
+      attr: { type: "button", title: "重置计时" }
     });
     setIcon(resetBtn, "rotate-ccw");
     resetBtn.addEventListener("click", () => {
@@ -214,13 +219,19 @@ export class NexusPomodoroView extends ItemView {
       void this.service.toggleStartPause();
     });
 
-    const skipBtn = controls.createEl("button", {
+    this.rightCtrlBtnEl = controls.createEl("button", {
       cls: "np-secondary-btn",
-      attr: { type: "button", title: "跳过到下一阶段" }
+      attr: { type: "button" }
     });
-    setIcon(skipBtn, "skip-forward");
-    skipBtn.addEventListener("click", () => {
-      void this.service.skipPhase();
+    this.rightCtrlBtnEl.addEventListener("click", async () => {
+      if (this.service.timer.mode === "stopwatch") {
+        const saved = await this.service.finishStopwatch();
+        if (!saved) {
+          new Notice("专注时长不足 30 秒，未计入统计");
+        }
+      } else if (this.service.timer.mode === "pomodoro") {
+        await this.service.skipBreakOrNextSet();
+      }
     });
 
     // --- Detailed Statistics Section (Right Column on Desktop) ---
@@ -253,7 +264,7 @@ export class NexusPomodoroView extends ItemView {
     // 1. KPI Summary Strip
     this.statsWrapEl = rightCol.createDiv({ cls: "np-stats-grid" });
 
-    // 2. Charts 2-column sub-grid on wide desktop (Trend + Rhythm side by side)
+    // 2. Charts 2-column sub-grid
     const chartsGrid = rightCol.createDiv({ cls: "np-charts-grid" });
 
     const chartCard = chartsGrid.createDiv({ cls: "np-section-card" });
@@ -266,7 +277,7 @@ export class NexusPomodoroView extends ItemView {
     this.rhythmPeakEl = rhythmHead.createSpan({ cls: "np-section-badge" });
     this.rhythmWrapEl = rhythmCard.createDiv({ cls: "np-rhythm-grid" });
 
-    // 3. Distribution + Session Log 2-column sub-grid on wide desktop
+    // 3. Distribution + Session Log 2-column sub-grid
     const detailsGrid = rightCol.createDiv({ cls: "np-details-grid" });
 
     const breakdownCard = detailsGrid.createDiv({ cls: "np-section-card" });
@@ -283,8 +294,12 @@ export class NexusPomodoroView extends ItemView {
     this.syncStatusPill();
 
     // Update mode theme & pills
-    this.timerCardEl?.removeClass("is-focus", "is-shortBreak", "is-longBreak");
-    this.timerCardEl?.addClass(`is-${t.mode}`);
+    this.timerCardEl?.removeClass("is-pomodoro", "is-pomodoro-break", "is-countdown", "is-stopwatch");
+    if (t.mode === "pomodoro" && t.subPhase === "break") {
+      this.timerCardEl?.addClass("is-pomodoro-break");
+    } else {
+      this.timerCardEl?.addClass(`is-${t.mode}`);
+    }
     for (const [mode, btn] of this.modeBtns.entries()) {
       btn.toggleClass("is-active", mode === t.mode);
     }
@@ -301,44 +316,159 @@ export class NexusPomodoroView extends ItemView {
       this.primaryBtnEl.empty();
       const iconSpan = this.primaryBtnEl.createSpan({ cls: "np-primary-btn-icon" });
       setIcon(iconSpan, t.status === "running" ? "pause" : "play");
+      const idleLabel =
+        t.mode === "pomodoro"
+          ? t.subPhase === "break"
+            ? "开始组间休息"
+            : "开始番茄"
+          : t.mode === "countdown"
+            ? "开始倒计时"
+            : "开始正计时";
       this.primaryBtnEl.createSpan({
-        text:
-          t.status === "running"
-            ? "暂停"
-            : t.status === "paused"
-              ? "继续"
-              : `开始${modeTitle(t.mode)}`
+        text: t.status === "running" ? "暂停" : t.status === "paused" ? "继续" : idleLabel
       });
-      this.primaryBtnEl.toggleClass("is-running", t.status === "running");
     }
 
-    // Focus Target Pill
-    this.renderTargetPill();
-
-    // Cycle dots
-    if (this.cycleDotsEl) {
-      this.cycleDotsEl.empty();
-      const totalDots = Math.max(1, this.service.settings.longBreakInterval);
-      for (let i = 0; i < totalDots; i++) {
-        this.cycleDotsEl.createSpan({
-          cls: `np-cycle-dot${i < t.cycleCount ? " is-done" : ""}`
-        });
+    // Right secondary control button
+    if (this.rightCtrlBtnEl) {
+      this.rightCtrlBtnEl.empty();
+      if (t.mode === "stopwatch") {
+        this.rightCtrlBtnEl.removeClass("is-hidden");
+        setIcon(this.rightCtrlBtnEl, "check");
+        this.rightCtrlBtnEl.title = "结束并保存本次专注记录";
+        const active = t.status !== "idle" || this.service.getElapsedMs() > 0;
+        this.rightCtrlBtnEl.disabled = !active;
+        this.rightCtrlBtnEl.toggleClass("is-finish-active", active);
+      } else if (t.mode === "pomodoro") {
+        this.rightCtrlBtnEl.removeClass("is-hidden");
+        setIcon(this.rightCtrlBtnEl, "skip-forward");
+        this.rightCtrlBtnEl.title = t.subPhase === "break" ? "跳过休息，直接进入下一组" : "切到下一组";
+        this.rightCtrlBtnEl.disabled = false;
+        this.rightCtrlBtnEl.removeClass("is-finish-active");
+      } else {
+        this.rightCtrlBtnEl.addClass("is-hidden");
       }
     }
 
+    // Cycle dots (classic Pomodoro sets)
+    if (this.cycleDotsEl) {
+      this.cycleDotsEl.empty();
+      if (t.mode === "pomodoro") {
+        const total = Math.max(1, Math.min(12, t.totalSets));
+        const completedSets = t.subPhase === "break" ? t.currentSet - 1 : t.currentSet - 1;
+        for (let i = 0; i < total; i++) {
+          const isDone = i < completedSets;
+          const isCurrent = i === t.currentSet - 1 && t.subPhase === "focus";
+          this.cycleDotsEl.createSpan({
+            cls: `np-cycle-dot${isDone ? " is-done" : ""}${isCurrent ? " is-current" : ""}`
+          });
+        }
+      }
+    }
+
+    this.renderModeConfig();
+    this.renderTargetPill();
     this.syncClockDisplay();
     this.renderStatsAndLog();
+  }
+
+  private renderModeConfig(): void {
+    const wrap = this.modeConfigEl;
+    if (!wrap) return;
+    wrap.empty();
+
+    const t = this.service.timer;
+
+    if (t.mode === "pomodoro") {
+      const row = wrap.createDiv({ cls: "np-config-row" });
+      row.createSpan({ cls: "np-config-label", text: "专注组数" });
+
+      const stepper = row.createDiv({ cls: "np-stepper" });
+      const minusBtn = stepper.createEl("button", {
+        cls: "np-step-btn",
+        attr: { type: "button", title: "减少一组" }
+      });
+      setIcon(minusBtn, "minus");
+      minusBtn.disabled = t.totalSets <= 1;
+      minusBtn.addEventListener("click", () => {
+        void this.service.setPomodoroSets(t.totalSets - 1);
+      });
+
+      stepper.createSpan({ cls: "np-step-val", text: `${t.totalSets} 组` });
+
+      const plusBtn = stepper.createEl("button", {
+        cls: "np-step-btn",
+        attr: { type: "button", title: "增加一组" }
+      });
+      setIcon(plusBtn, "plus");
+      plusBtn.disabled = t.totalSets >= 12;
+      plusBtn.addEventListener("click", () => {
+        void this.service.setPomodoroSets(t.totalSets + 1);
+      });
+
+      const presets = row.createDiv({ cls: "np-preset-pills" });
+      for (const n of [2, 4, 6]) {
+        const pBtn = presets.createEl("button", {
+          cls: `np-preset-pill${t.totalSets === n ? " is-active" : ""}`,
+          attr: { type: "button" },
+          text: `${n}组`
+        });
+        pBtn.addEventListener("click", () => {
+          void this.service.setPomodoroSets(n);
+        });
+      }
+      return;
+    }
+
+    if (t.mode === "countdown") {
+      const row = wrap.createDiv({ cls: "np-config-row" });
+      const disabled = t.status !== "idle";
+
+      const presets = row.createDiv({ cls: "np-preset-pills" });
+      for (const mins of [25, 45, 60, 90]) {
+        const pBtn = presets.createEl("button", {
+          cls: `np-preset-pill${t.countdownMinutes === mins ? " is-active" : ""}`,
+          attr: { type: "button" },
+          text: `${mins}分`
+        });
+        pBtn.disabled = disabled;
+        pBtn.addEventListener("click", () => {
+          void this.service.setCountdownMinutes(mins);
+        });
+      }
+
+      const inputWrap = row.createDiv({ cls: "np-min-input-wrap" });
+      const minInput = inputWrap.createEl("input", {
+        type: "number",
+        cls: "np-min-input",
+        value: String(t.countdownMinutes),
+        attr: { min: "1", max: "240", title: "自定义倒计时分钟数" }
+      });
+      minInput.disabled = disabled;
+      minInput.addEventListener("change", () => {
+        const val = Number.parseInt(minInput.value, 10);
+        if (Number.isFinite(val) && val >= 1) {
+          void this.service.setCountdownMinutes(val);
+        } else {
+          minInput.value = String(t.countdownMinutes);
+        }
+      });
+      inputWrap.createSpan({ cls: "np-min-unit", text: "分钟" });
+      return;
+    }
+
+    // Stopwatch hint
+    wrap.createDiv({
+      cls: "np-stopwatch-hint",
+      text: "正向记录真实专注时长，完成后点击右侧 ✓ 保存到统计"
+    });
   }
 
   private renderTargetPill(): void {
     const wrap = this.targetPillWrapEl;
     if (!wrap) return;
     wrap.empty();
-
-    // Hide focus target selector during Short Break / Long Break
-    const isFocus = this.service.timer.mode === "focus";
-    wrap.toggleClass("is-hidden", !isFocus);
-    if (!isFocus) return;
+    wrap.removeClass("is-hidden");
 
     const target = this.service.timer.target ?? null;
     const label = target?.name || this.service.timer.label;
@@ -390,41 +520,54 @@ export class NexusPomodoroView extends ItemView {
 
   private syncClockDisplay(): void {
     const t = this.service.timer;
-    const remMs = this.service.getRemainingMs();
     const ratio = this.service.getProgressRatio();
 
     if (this.timeTextEl) {
-      this.timeTextEl.setText(formatCountdown(remMs));
+      const formatted =
+        t.mode === "stopwatch"
+          ? formatStopwatch(this.service.getElapsedMs())
+          : formatCountdown(this.service.getRemainingMs());
+      this.timeTextEl.setText(formatted);
+      this.timeTextEl.toggleClass("is-long", formatted.length > 5);
     }
     if (this.ringProgressEl) {
       const offset = RING_CIRCUMFERENCE * (1 - ratio);
       this.ringProgressEl.style.strokeDashoffset = `${offset}`;
     }
     if (this.phaseHintEl) {
-      const stateText =
-        t.status === "running"
-          ? `${modeTitle(t.mode)}中`
-          : t.status === "paused"
-            ? "已暂停"
-            : `准备${modeTitle(t.mode)}`;
-      this.phaseHintEl.setText(stateText);
+      if (t.mode === "pomodoro") {
+        const sub =
+          t.subPhase === "break"
+            ? `组间休息 · 即将第 ${t.currentSet}/${t.totalSets} 组`
+            : `第 ${t.currentSet} / ${t.totalSets} 组 · ${
+                t.status === "running" ? "专注中" : t.status === "paused" ? "已暂停" : `${this.service.settings.focusMinutes} 分钟`
+              }`;
+        this.phaseHintEl.setText(sub);
+      } else if (t.mode === "countdown") {
+        this.phaseHintEl.setText(
+          t.status === "running" ? "倒计时专注中" : t.status === "paused" ? "已暂停" : `倒计时 · ${t.countdownMinutes} 分钟`
+        );
+      } else {
+        this.phaseHintEl.setText(
+          t.status === "running" ? "正计时专注中" : t.status === "paused" ? "已暂停 · 点 ✓ 可保存" : "准备正计时"
+        );
+      }
     }
   }
 
   private renderStatsAndLog(): void {
     const stats = this.service.getDetailedStats(this.statsRange);
 
-    // 1. Summary KPIs
     if (this.statsWrapEl) {
       this.statsWrapEl.empty();
       const rangeLabel =
         this.statsRange === "today"
-          ? "今日番茄"
+          ? "今日次数"
           : this.statsRange === "week"
-            ? "7天番茄"
+            ? "7天次数"
             : this.statsRange === "month"
-              ? "30天番茄"
-              : "累计番茄";
+              ? "30天次数"
+              : "累计次数";
       const items = [
         { label: rangeLabel, value: `${stats.rangeCount}`, sub: `活跃 ${stats.activeDays} 天` },
         { label: "专注时长", value: formatMinutesLabel(stats.rangeMinutes), sub: `累计 ${formatMinutesLabel(stats.totalMinutes)}` },
@@ -439,7 +582,6 @@ export class NexusPomodoroView extends ItemView {
       }
     }
 
-    // 2. Focus Distribution by Target
     if (this.breakdownWrapEl) {
       this.breakdownWrapEl.empty();
       if (stats.targetBreakdown.length === 0) {
@@ -458,7 +600,7 @@ export class NexusPomodoroView extends ItemView {
 
           head.createSpan({
             cls: "np-bd-meta",
-            text: `${formatMinutesLabel(item.minutes)} · ${item.count}个 · ${item.percent}%`
+            text: `${formatMinutesLabel(item.minutes)} · ${item.count}次 · ${item.percent}%`
           });
 
           const track = row.createDiv({ cls: "np-bd-track" });
@@ -468,7 +610,6 @@ export class NexusPomodoroView extends ItemView {
       }
     }
 
-    // 3. Trend Chart
     if (this.trendTitleEl) {
       this.trendTitleEl.setText(stats.trendTitle);
     }
@@ -482,7 +623,7 @@ export class NexusPomodoroView extends ItemView {
       for (const bar of stats.trendBars) {
         const col = this.chartWrapEl.createDiv({
           cls: "np-bar-col",
-          attr: { title: `${bar.key} · ${bar.minutes} 分钟 (${bar.count} 个番茄)` }
+          attr: { title: `${bar.key} · ${bar.minutes} 分钟 (${bar.count} 次)` }
         });
         if (!isDense) {
           col.createDiv({
@@ -503,7 +644,6 @@ export class NexusPomodoroView extends ItemView {
       }
     }
 
-    // 4. Time-of-Day Rhythm
     if (this.rhythmPeakEl) {
       this.rhythmPeakEl.setText(stats.peakSlotLabel === "—" ? "暂无高峰时段" : `高效时段：${stats.peakSlotLabel}`);
     }
@@ -513,7 +653,7 @@ export class NexusPomodoroView extends ItemView {
       for (const slot of stats.timeSlots) {
         const col = this.rhythmWrapEl.createDiv({
           cls: "np-rhythm-col",
-          attr: { title: `${slot.label} (${slot.rangeText}): ${slot.minutes} 分钟 / ${slot.count} 个` }
+          attr: { title: `${slot.label} (${slot.rangeText}): ${slot.minutes} 分钟 / ${slot.count} 次` }
         });
         col.createDiv({
           cls: "np-bar-val",
@@ -527,7 +667,6 @@ export class NexusPomodoroView extends ItemView {
       }
     }
 
-    // 5. Filtered Session Log
     if (this.logTitleEl) {
       this.logTitleEl.setText(`专注明细 (${stats.filteredSessions.length})`);
     }

@@ -6,18 +6,17 @@ import {
   type FocusTarget,
   POMODORO_NAMESPACE,
   POMODORO_SCHEMA_VERSION,
-  type PomodoroMode,
   type PomodoroSettings,
   type PomodoroSnapshot,
   type StatsRange,
   TODO_NAMESPACE,
+  type TimerMode,
   type TodoTaskOption,
   computeDetailedStats,
   createDefaultTimerState,
   isActiveTimerState,
   isFocusSession,
   isPomodoroSettings,
-  modeDurationMs,
   nextTimestamp,
   sessionStorageKey,
   toLocalDateKey
@@ -44,8 +43,9 @@ export interface NexusSDKLike {
 export type PomodoroSyncStatus = "synced" | "connecting" | "local";
 
 export interface PhaseCompleteEvent {
-  completedMode: PomodoroMode;
-  nextMode: PomodoroMode;
+  mode: TimerMode;
+  message: string;
+  soundKind: "focus" | "break";
   session: FocusSession | null;
 }
 
@@ -54,7 +54,7 @@ const PREFS_KEY = "prefs";
 
 export class PomodoroService {
   settings: PomodoroSettings = { ...DEFAULT_POMODORO_SETTINGS };
-  timer: ActiveTimerState = createDefaultTimerState(DEFAULT_POMODORO_SETTINGS);
+  timer: ActiveTimerState = createDefaultTimerState(DEFAULT_POMODORO_SETTINGS, "pomodoro");
   private sessionMap = new Map<string, FocusSession>();
 
   private dataListeners = new Set<() => void>();
@@ -86,7 +86,7 @@ export class PomodoroService {
       if (isActiveTimerState(saved.timer)) {
         this.timer = saved.timer;
       } else {
-        this.timer = createDefaultTimerState(this.settings);
+        this.timer = createDefaultTimerState(this.settings, "pomodoro");
       }
       for (const s of Object.values(saved.sessions ?? {})) {
         if (isFocusSession(s)) {
@@ -217,7 +217,7 @@ export class PomodoroService {
           return;
         }
       } catch {
-        // fall through to full sync
+        // fall through
       }
     }
     await this.syncFromSdk(true);
@@ -299,95 +299,60 @@ export class PomodoroService {
     }
   }
 
-  // --- Live Timer Readouts ---
+  // --- Live Readouts ---
 
   getRemainingMs(now = this.nowFn()): number {
+    if (this.timer.mode === "stopwatch") return 0;
     if (this.timer.status === "running" && this.timer.endAt !== null) {
       return Math.max(0, this.timer.endAt - now);
     }
     return Math.max(0, this.timer.remainingMs);
   }
 
+  getElapsedMs(now = this.nowFn()): number {
+    if (this.timer.mode !== "stopwatch") return 0;
+    if (this.timer.status === "running" && this.timer.startedAt !== null) {
+      return Math.max(0, this.timer.elapsedMs + (now - this.timer.startedAt));
+    }
+    return Math.max(0, this.timer.elapsedMs);
+  }
+
   getProgressRatio(now = this.nowFn()): number {
+    if (this.timer.mode === "stopwatch") {
+      // Smooth 60-second sweep on the SVG ring during stopwatch
+      const elapsed = this.getElapsedMs(now);
+      if (elapsed <= 0) return 0;
+      return ((elapsed % 60_000) / 60_000) || 1;
+    }
     const total = Math.max(1, this.timer.durationMs);
     const rem = this.getRemainingMs(now);
     return Math.max(0, Math.min(1, 1 - rem / total));
   }
 
-  // --- Timer Actions ---
+  // --- Mode & Parameter Controls ---
 
-  async start(): Promise<void> {
-    if (this.timer.status === "running") return;
+  async switchMode(mode: TimerMode): Promise<void> {
     const now = this.nowFn();
-    const durationMs = this.timer.status === "idle" ? modeDurationMs(this.timer.mode, this.settings) : this.timer.durationMs;
-    const remainingMs = this.timer.status === "paused" && this.timer.remainingMs > 0 ? this.timer.remainingMs : durationMs;
-    const startedAt = this.timer.status === "paused" && this.timer.startedAt ? this.timer.startedAt : now;
+    const durationMs =
+      mode === "pomodoro"
+        ? Math.max(1, this.settings.focusMinutes) * 60_000
+        : mode === "countdown"
+          ? Math.max(1, this.settings.countdownMinutes) * 60_000
+          : 0;
 
-    this.timer = {
-      ...this.timer,
-      status: "running",
-      durationMs,
-      remainingMs,
-      startedAt,
-      endAt: now + remainingMs,
-      updatedAt: nextTimestamp(this.timer.updatedAt, now)
-    };
-    await this.persistLocal();
-    this.emitData();
-    await this.pushKey(TIMER_KEY, this.timer);
-  }
-
-  async pause(): Promise<void> {
-    if (this.timer.status !== "running") return;
-    const now = this.nowFn();
-    const remainingMs = this.getRemainingMs(now);
-    this.timer = {
-      ...this.timer,
-      status: "paused",
-      remainingMs,
-      endAt: null,
-      updatedAt: nextTimestamp(this.timer.updatedAt, now)
-    };
-    await this.persistLocal();
-    this.emitData();
-    await this.pushKey(TIMER_KEY, this.timer);
-  }
-
-  async toggleStartPause(): Promise<void> {
-    if (this.timer.status === "running") {
-      await this.pause();
-    } else {
-      await this.start();
-    }
-  }
-
-  async reset(): Promise<void> {
-    const now = this.nowFn();
-    const durationMs = modeDurationMs(this.timer.mode, this.settings);
-    this.timer = {
-      ...this.timer,
-      status: "idle",
-      durationMs,
-      remainingMs: durationMs,
-      startedAt: null,
-      endAt: null,
-      updatedAt: nextTimestamp(this.timer.updatedAt, now)
-    };
-    await this.persistLocal();
-    this.emitData();
-    await this.pushKey(TIMER_KEY, this.timer);
-  }
-
-  async switchMode(mode: PomodoroMode): Promise<void> {
-    const now = this.nowFn();
-    const durationMs = modeDurationMs(mode, this.settings);
     this.timer = {
       ...this.timer,
       mode,
       status: "idle",
+      subPhase: "focus",
+      totalSets: Math.max(1, this.settings.pomodoroSets),
+      currentSet: 1,
+      countdownMinutes: Math.max(1, this.settings.countdownMinutes),
       durationMs,
       remainingMs: durationMs,
+      elapsedMs: 0,
       startedAt: null,
+      sessionStartedAt: null,
       endAt: null,
       updatedAt: nextTimestamp(this.timer.updatedAt, now)
     };
@@ -396,18 +361,53 @@ export class PomodoroService {
     await this.pushKey(TIMER_KEY, this.timer);
   }
 
-  async setLabel(label: string): Promise<void> {
-    const trimmed = label.slice(0, 80);
-    if (trimmed === this.timer.label) return;
+  async setPomodoroSets(sets: number): Promise<void> {
+    const clamped = Math.max(1, Math.min(12, Math.round(sets)));
     const now = this.nowFn();
+    this.settings = {
+      ...this.settings,
+      pomodoroSets: clamped,
+      updatedAt: nextTimestamp(this.settings.updatedAt, now)
+    };
     this.timer = {
       ...this.timer,
-      label: trimmed,
-      target: trimmed ? { type: "custom", id: trimmed, name: trimmed } : null,
+      totalSets: clamped,
+      currentSet: Math.min(this.timer.currentSet, clamped),
       updatedAt: nextTimestamp(this.timer.updatedAt, now)
     };
     await this.persistLocal();
     this.emitData();
+    await this.pushKey(PREFS_KEY, this.settings);
+    await this.pushKey(TIMER_KEY, this.timer);
+  }
+
+  async setCountdownMinutes(minutes: number): Promise<void> {
+    const clamped = Math.max(1, Math.min(240, Math.round(minutes)));
+    const now = this.nowFn();
+    this.settings = {
+      ...this.settings,
+      countdownMinutes: clamped,
+      updatedAt: nextTimestamp(this.settings.updatedAt, now)
+    };
+    if (this.timer.mode === "countdown" && this.timer.status === "idle") {
+      const durationMs = clamped * 60_000;
+      this.timer = {
+        ...this.timer,
+        countdownMinutes: clamped,
+        durationMs,
+        remainingMs: durationMs,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+    } else {
+      this.timer = {
+        ...this.timer,
+        countdownMinutes: clamped,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+    }
+    await this.persistLocal();
+    this.emitData();
+    await this.pushKey(PREFS_KEY, this.settings);
     await this.pushKey(TIMER_KEY, this.timer);
   }
 
@@ -427,25 +427,110 @@ export class PomodoroService {
     await this.pushKey(TIMER_KEY, this.timer);
   }
 
-  async skipPhase(): Promise<void> {
-    const completedMode = this.timer.mode;
-    const nextMode = this.computeNextMode(completedMode, this.timer.cycleCount);
-    const nextCycle =
-      completedMode === "focus"
-        ? (this.timer.cycleCount + 1) % Math.max(1, this.settings.longBreakInterval)
-        : this.timer.cycleCount;
+  async setLabel(label: string): Promise<void> {
+    const trimmed = label.trim().slice(0, 80);
+    await this.setTarget(trimmed ? { type: "custom", id: trimmed, name: trimmed } : null);
+  }
+
+  // --- Start / Pause / Reset / Finish ---
+
+  async start(): Promise<void> {
+    if (this.timer.status === "running") return;
     const now = this.nowFn();
-    const durationMs = modeDurationMs(nextMode, this.settings);
+
+    if (this.timer.mode === "stopwatch") {
+      this.timer = {
+        ...this.timer,
+        status: "running",
+        startedAt: now,
+        sessionStartedAt: this.timer.sessionStartedAt ?? now,
+        endAt: null,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+    } else {
+      const defaultDurationMs =
+        this.timer.mode === "pomodoro"
+          ? Math.max(1, this.timer.subPhase === "break" ? this.settings.breakMinutes : this.settings.focusMinutes) *
+            60_000
+          : Math.max(1, this.timer.countdownMinutes) * 60_000;
+      const durationMs = this.timer.status === "idle" ? defaultDurationMs : this.timer.durationMs;
+      const remainingMs =
+        this.timer.status === "paused" && this.timer.remainingMs > 0 ? this.timer.remainingMs : durationMs;
+
+      this.timer = {
+        ...this.timer,
+        status: "running",
+        durationMs,
+        remainingMs,
+        startedAt: now,
+        sessionStartedAt: this.timer.status === "paused" && this.timer.sessionStartedAt ? this.timer.sessionStartedAt : now,
+        endAt: now + remainingMs,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+    }
+
+    await this.persistLocal();
+    this.emitData();
+    await this.pushKey(TIMER_KEY, this.timer);
+  }
+
+  async pause(): Promise<void> {
+    if (this.timer.status !== "running") return;
+    const now = this.nowFn();
+
+    if (this.timer.mode === "stopwatch") {
+      const elapsedMs = this.getElapsedMs(now);
+      this.timer = {
+        ...this.timer,
+        status: "paused",
+        elapsedMs,
+        startedAt: null,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+    } else {
+      const remainingMs = this.getRemainingMs(now);
+      this.timer = {
+        ...this.timer,
+        status: "paused",
+        remainingMs,
+        endAt: null,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+    }
+
+    await this.persistLocal();
+    this.emitData();
+    await this.pushKey(TIMER_KEY, this.timer);
+  }
+
+  async toggleStartPause(): Promise<void> {
+    if (this.timer.status === "running") {
+      await this.pause();
+    } else {
+      await this.start();
+    }
+  }
+
+  async reset(): Promise<void> {
+    const now = this.nowFn();
+    const durationMs =
+      this.timer.mode === "pomodoro"
+        ? Math.max(1, this.settings.focusMinutes) * 60_000
+        : this.timer.mode === "countdown"
+          ? Math.max(1, this.timer.countdownMinutes) * 60_000
+          : 0;
 
     this.timer = {
       ...this.timer,
-      mode: nextMode,
       status: "idle",
+      subPhase: "focus",
+      currentSet: 1,
       durationMs,
       remainingMs: durationMs,
+      elapsedMs: 0,
       startedAt: null,
+      sessionStartedAt: null,
       endAt: null,
-      cycleCount: nextCycle,
       updatedAt: nextTimestamp(this.timer.updatedAt, now)
     };
     await this.persistLocal();
@@ -453,37 +538,127 @@ export class PomodoroService {
     await this.pushKey(TIMER_KEY, this.timer);
   }
 
-  private computeNextMode(completedMode: PomodoroMode, currentCycleCount: number): PomodoroMode {
-    if (completedMode === "focus") {
-      const interval = Math.max(1, this.settings.longBreakInterval);
-      return (currentCycleCount + 1) % interval === 0 ? "longBreak" : "shortBreak";
+  /**
+   * Skips current inter-set break in classic Pomodoro, or jumps to next set.
+   */
+  async skipBreakOrNextSet(): Promise<void> {
+    if (this.timer.mode !== "pomodoro") return;
+    const now = this.nowFn();
+    const focusMs = Math.max(1, this.settings.focusMinutes) * 60_000;
+
+    if (this.timer.subPhase === "break") {
+      this.timer = {
+        ...this.timer,
+        subPhase: "focus",
+        status: "running",
+        durationMs: focusMs,
+        remainingMs: focusMs,
+        startedAt: now,
+        sessionStartedAt: now,
+        endAt: now + focusMs,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+    } else {
+      const nextSet = this.timer.currentSet >= this.timer.totalSets ? 1 : this.timer.currentSet + 1;
+      this.timer = {
+        ...this.timer,
+        subPhase: "focus",
+        currentSet: nextSet,
+        status: "idle",
+        durationMs: focusMs,
+        remainingMs: focusMs,
+        startedAt: null,
+        sessionStartedAt: null,
+        endAt: null,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
     }
-    return "focus";
+    await this.persistLocal();
+    this.emitData();
+    await this.pushKey(TIMER_KEY, this.timer);
   }
 
   /**
-   * Checks whether a running phase has reached 00:00.
-   * Uses a deterministic session ID (`focus-<startedAt>`) so two open devices finishing
-   * the same Pomodoro simultaneously never create duplicate focus records.
+   * Finishes a running/paused Stopwatch session and records the actual focused minutes.
+   * Returns the saved FocusSession (or null if elapsed time was under 30 seconds).
+   */
+  async finishStopwatch(now = this.nowFn()): Promise<FocusSession | null> {
+    if (this.timer.mode !== "stopwatch") return null;
+    const elapsedMs = this.getElapsedMs(now);
+    const startedAt = this.timer.sessionStartedAt ?? now - elapsedMs;
+
+    let createdSession: FocusSession | null = null;
+    if (elapsedMs >= 30_000) {
+      const durationMinutes = Math.max(1, Math.round(elapsedMs / 60_000));
+      const sessionId = `sw-${startedAt}`;
+      createdSession = {
+        id: sessionId,
+        mode: "stopwatch",
+        label: this.timer.label.trim(),
+        target: this.timer.target ? { ...this.timer.target } : null,
+        durationMinutes,
+        startedAt,
+        completedAt: now,
+        updatedAt: nextTimestamp(0, now),
+        deletedAt: null
+      };
+      this.sessionMap.set(sessionId, createdSession);
+    }
+
+    this.timer = {
+      ...this.timer,
+      status: "idle",
+      elapsedMs: 0,
+      startedAt: null,
+      sessionStartedAt: null,
+      endAt: null,
+      updatedAt: nextTimestamp(this.timer.updatedAt, now)
+    };
+
+    await this.persistLocal();
+    this.emitData();
+    if (createdSession) {
+      await this.pushKey(sessionStorageKey(createdSession.id), createdSession);
+    }
+    await this.pushKey(TIMER_KEY, this.timer);
+
+    if (createdSession) {
+      this.emitComplete({
+        mode: "stopwatch",
+        message: `正计时已记录：专注 ${createdSession.durationMinutes} 分钟！`,
+        soundKind: "focus",
+        session: createdSession
+      });
+    }
+    return createdSession;
+  }
+
+  /**
+   * Checks whether a running Pomodoro or Countdown phase has reached 00:00.
+   * Deterministic session IDs prevent duplicate records across simultaneously open devices.
    */
   async checkCompletion(now = this.nowFn()): Promise<PhaseCompleteEvent | null> {
-    if (this.timer.status !== "running" || this.timer.endAt === null || now < this.timer.endAt) {
+    if (
+      this.timer.mode === "stopwatch" ||
+      this.timer.status !== "running" ||
+      this.timer.endAt === null ||
+      now < this.timer.endAt
+    ) {
       return null;
     }
 
-    const completedMode = this.timer.mode;
     const completedAt = this.timer.endAt;
-    const startedAt = this.timer.startedAt ?? completedAt - this.timer.durationMs;
+    const startedAt = this.timer.sessionStartedAt ?? completedAt - this.timer.durationMs;
     let createdSession: FocusSession | null = null;
 
-    if (completedMode === "focus") {
-      const sessionId = `focus-${startedAt}`;
-      const existing = this.sessionMap.get(sessionId);
-      if (!existing) {
+    // --- 1. Countdown mode completion ---
+    if (this.timer.mode === "countdown") {
+      const sessionId = `cd-${startedAt}`;
+      if (!this.sessionMap.has(sessionId)) {
         const durationMinutes = Math.max(1, Math.round(this.timer.durationMs / 60_000));
         createdSession = {
           id: sessionId,
-          mode: "focus",
+          mode: "countdown",
           label: this.timer.label.trim(),
           target: this.timer.target ? { ...this.timer.target } : null,
           durationMinutes,
@@ -494,38 +669,132 @@ export class PomodoroService {
         };
         this.sessionMap.set(sessionId, createdSession);
       }
+
+      const resetDuration = Math.max(1, this.timer.countdownMinutes) * 60_000;
+      this.timer = {
+        ...this.timer,
+        status: "idle",
+        durationMs: resetDuration,
+        remainingMs: resetDuration,
+        startedAt: null,
+        sessionStartedAt: null,
+        endAt: null,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+
+      await this.persistLocal();
+      this.emitData();
+      if (createdSession) await this.pushKey(sessionStorageKey(createdSession.id), createdSession);
+      await this.pushKey(TIMER_KEY, this.timer);
+
+      const ev: PhaseCompleteEvent = {
+        mode: "countdown",
+        message: `倒计时完成！已记录 ${createdSession?.durationMinutes ?? this.timer.countdownMinutes} 分钟专注`,
+        soundKind: "focus",
+        session: createdSession
+      };
+      this.emitComplete(ev);
+      return ev;
     }
 
-    const interval = Math.max(1, this.settings.longBreakInterval);
-    const nextMode = this.computeNextMode(completedMode, this.timer.cycleCount);
-    const nextCycle = completedMode === "focus" ? (this.timer.cycleCount + 1) % interval : this.timer.cycleCount;
-    const nextDuration = modeDurationMs(nextMode, this.settings);
-    const autoStart =
-      completedMode === "focus" ? this.settings.autoStartBreak : this.settings.autoStartFocus;
+    // --- 2. Classic Pomodoro mode completion ---
+    const focusMs = Math.max(1, this.settings.focusMinutes) * 60_000;
+    const breakMs = Math.max(1, this.settings.breakMinutes) * 60_000;
 
-    this.timer = {
-      ...this.timer,
-      mode: nextMode,
-      status: autoStart ? "running" : "idle",
-      durationMs: nextDuration,
-      remainingMs: nextDuration,
-      startedAt: autoStart ? now : null,
-      endAt: autoStart ? now + nextDuration : null,
-      cycleCount: nextCycle,
-      updatedAt: nextTimestamp(this.timer.updatedAt, now)
-    };
+    if (this.timer.subPhase === "focus") {
+      const sessionId = `pomo-${startedAt}`;
+      if (!this.sessionMap.has(sessionId)) {
+        const durationMinutes = Math.max(1, Math.round(this.timer.durationMs / 60_000));
+        createdSession = {
+          id: sessionId,
+          mode: "pomodoro",
+          label: this.timer.label.trim(),
+          target: this.timer.target ? { ...this.timer.target } : null,
+          durationMinutes,
+          startedAt,
+          completedAt,
+          updatedAt: nextTimestamp(0, completedAt),
+          deletedAt: null
+        };
+        this.sessionMap.set(sessionId, createdSession);
+      }
 
-    await this.persistLocal();
-    this.emitData();
+      const finishedSet = this.timer.currentSet;
+      const isAllDone = finishedSet >= this.timer.totalSets;
 
-    if (createdSession) {
-      await this.pushKey(sessionStorageKey(createdSession.id), createdSession);
+      if (isAllDone) {
+        this.timer = {
+          ...this.timer,
+          status: "idle",
+          subPhase: "focus",
+          currentSet: 1,
+          durationMs: focusMs,
+          remainingMs: focusMs,
+          startedAt: null,
+          sessionStartedAt: null,
+          endAt: null,
+          updatedAt: nextTimestamp(this.timer.updatedAt, now)
+        };
+      } else {
+        // Enter brief inter-set rest (5m) before next set
+        const autoBreak = this.settings.autoStartNextSet;
+        this.timer = {
+          ...this.timer,
+          status: autoBreak ? "running" : "idle",
+          subPhase: "break",
+          currentSet: finishedSet + 1,
+          durationMs: breakMs,
+          remainingMs: breakMs,
+          startedAt: autoBreak ? now : null,
+          sessionStartedAt: autoBreak ? now : null,
+          endAt: autoBreak ? now + breakMs : null,
+          updatedAt: nextTimestamp(this.timer.updatedAt, now)
+        };
+      }
+
+      await this.persistLocal();
+      this.emitData();
+      if (createdSession) await this.pushKey(sessionStorageKey(createdSession.id), createdSession);
+      await this.pushKey(TIMER_KEY, this.timer);
+
+      const ev: PhaseCompleteEvent = {
+        mode: "pomodoro",
+        message: isAllDone
+          ? `全部 ${this.timer.totalSets} 组番茄计时已完成！太棒了！`
+          : `第 ${finishedSet}/${this.timer.totalSets} 组完成，进入 ${this.settings.breakMinutes} 分钟组间休息`,
+        soundKind: "focus",
+        session: createdSession
+      };
+      this.emitComplete(ev);
+      return ev;
+    } else {
+      // Inter-set break finished -> start next focus set
+      const autoNext = this.settings.autoStartNextSet;
+      this.timer = {
+        ...this.timer,
+        status: autoNext ? "running" : "idle",
+        subPhase: "focus",
+        durationMs: focusMs,
+        remainingMs: focusMs,
+        startedAt: autoNext ? now : null,
+        sessionStartedAt: autoNext ? now : null,
+        endAt: autoNext ? now + focusMs : null,
+        updatedAt: nextTimestamp(this.timer.updatedAt, now)
+      };
+
+      await this.persistLocal();
+      this.emitData();
+      await this.pushKey(TIMER_KEY, this.timer);
+
+      const ev: PhaseCompleteEvent = {
+        mode: "pomodoro",
+        message: `组间休息结束，开始第 ${this.timer.currentSet}/${this.timer.totalSets} 组番茄专注！`,
+        soundKind: "break",
+        session: null
+      };
+      this.emitComplete(ev);
+      return ev;
     }
-    await this.pushKey(TIMER_KEY, this.timer);
-
-    const ev: PhaseCompleteEvent = { completedMode, nextMode, session: createdSession };
-    this.emitComplete(ev);
-    return ev;
   }
 
   // --- Settings & History ---
@@ -538,11 +807,17 @@ export class PomodoroService {
       updatedAt: nextTimestamp(this.settings.updatedAt, now)
     };
 
-    // If timer is idle, immediately update its displayed duration to reflect new settings
     if (this.timer.status === "idle") {
-      const durationMs = modeDurationMs(this.timer.mode, this.settings);
+      const durationMs =
+        this.timer.mode === "pomodoro"
+          ? Math.max(1, this.settings.focusMinutes) * 60_000
+          : this.timer.mode === "countdown"
+            ? Math.max(1, this.settings.countdownMinutes) * 60_000
+            : 0;
       this.timer = {
         ...this.timer,
+        totalSets: Math.max(1, this.settings.pomodoroSets),
+        countdownMinutes: Math.max(1, this.settings.countdownMinutes),
         durationMs,
         remainingMs: durationMs,
         updatedAt: nextTimestamp(this.timer.updatedAt, now)
@@ -579,9 +854,6 @@ export class PomodoroService {
     return computeDetailedStats(Array.from(this.sessionMap.values()), range, now);
   }
 
-  /**
-   * Loads active (uncompleted, non-deleted) tasks from Nexus Todo via Nexus SDK storage.
-   */
   async listTodoTasks(fallbackLocalLoader?: () => Promise<unknown>): Promise<TodoTaskOption[]> {
     const lists = new Map<string, { name: string; color: string }>();
     lists.set("inbox", { name: "收集箱", color: "#6366f1" });
@@ -604,7 +876,7 @@ export class PomodoroService {
           }
         }
       } catch {
-        // fall through to local fallback
+        // fall through
       }
     }
 

@@ -1,7 +1,7 @@
 import { Notice, Platform, Plugin } from "obsidian";
 import { PomodoroService } from "./core/pomodoro-service";
 import { playCompletionChime } from "./core/sound";
-import { type PomodoroSnapshot, formatCountdown, modeTitle } from "./models/pomodoro";
+import { type PomodoroSnapshot, formatCountdown, formatStopwatch } from "./models/pomodoro";
 import { NexusPomodoroView, VIEW_TYPE_NEXUS_POMODORO } from "./ui/pomodoro-view";
 import { NexusPomodoroSettingTab } from "./ui/settings-tab";
 
@@ -50,13 +50,9 @@ export default class NexusPomodoroPlugin extends Plugin {
 
     this.service.onPhaseComplete((ev) => {
       if (this.service.settings.soundEnabled) {
-        playCompletionChime(ev.completedMode === "focus" ? "focus" : "break");
+        playCompletionChime(ev.soundKind);
       }
-      if (ev.completedMode === "focus") {
-        new Notice(`番茄专注完成！建议进入${modeTitle(ev.nextMode)}`, 6000);
-      } else {
-        new Notice(`${modeTitle(ev.completedMode)}结束，准备开始下一轮专注！`, 6000);
-      }
+      new Notice(ev.message, 6000);
     });
 
     if (!Platform.isMobile) {
@@ -89,13 +85,13 @@ export default class NexusPomodoroPlugin extends Plugin {
 
     this.addCommand({
       id: "toggle-nexus-pomodoro",
-      name: "开始 / 暂停番茄钟",
+      name: "开始 / 暂停当前计时",
       callback: () => void this.service.toggleStartPause()
     });
 
     this.addCommand({
       id: "reset-nexus-pomodoro",
-      name: "重置当前番茄钟",
+      name: "重置当前计时",
       callback: () => void this.service.reset()
     });
 
@@ -123,9 +119,17 @@ export default class NexusPomodoroPlugin extends Plugin {
       return;
     }
     this.statusBarEl.style.display = "inline-flex";
-    const prefix = t.mode === "focus" ? "🍅" : "☕";
     const suffix = t.status === "paused" ? " (暂停)" : "";
-    this.statusBarEl.setText(`${prefix} ${formatCountdown(this.service.getRemainingMs())}${suffix}`);
+    if (t.mode === "stopwatch") {
+      this.statusBarEl.setText(`⏱ ${formatStopwatch(this.service.getElapsedMs())}${suffix}`);
+    } else if (t.mode === "countdown") {
+      this.statusBarEl.setText(`⏳ ${formatCountdown(this.service.getRemainingMs())}${suffix}`);
+    } else {
+      const icon = t.subPhase === "break" ? "☕" : "🍅";
+      this.statusBarEl.setText(
+        `${icon} ${formatCountdown(this.service.getRemainingMs())} (${t.currentSet}/${t.totalSets})${suffix}`
+      );
+    }
   }
 
   private async activateView(): Promise<void> {

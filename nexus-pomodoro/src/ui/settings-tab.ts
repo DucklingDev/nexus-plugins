@@ -24,72 +24,57 @@ export class NexusPomodoroSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("专注时长（分钟）")
-      .setDesc("单个番茄钟的默认专注时长，默认 25 分钟")
+      .setName("番茄单组专注时长（分钟）")
+      .setDesc("经典番茄计时每组的专注时长，默认 25 分钟")
       .addText((text) =>
-        text
-          .setValue(String(s.focusMinutes))
-          .onChange((val) => {
-            const num = Math.max(1, Math.min(180, Number.parseInt(val, 10) || 25));
-            void this.plugin.service.updateSettings({ focusMinutes: num });
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("短休息时长（分钟）")
-      .setDesc("每次专注结束后的短休息时长，默认 5 分钟")
-      .addText((text) =>
-        text
-          .setValue(String(s.shortBreakMinutes))
-          .onChange((val) => {
-            const num = Math.max(1, Math.min(60, Number.parseInt(val, 10) || 5));
-            void this.plugin.service.updateSettings({ shortBreakMinutes: num });
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("长休息时长（分钟）")
-      .setDesc("完成一轮番茄周期后的长休息时长，默认 15 分钟")
-      .addText((text) =>
-        text
-          .setValue(String(s.longBreakMinutes))
-          .onChange((val) => {
-            const num = Math.max(1, Math.min(90, Number.parseInt(val, 10) || 15));
-            void this.plugin.service.updateSettings({ longBreakMinutes: num });
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("长休息间隔（番茄数）")
-      .setDesc("每完成多少个专注番茄进入一次长休息，默认 4 个")
-      .addText((text) =>
-        text
-          .setValue(String(s.longBreakInterval))
-          .onChange((val) => {
-            const num = Math.max(2, Math.min(10, Number.parseInt(val, 10) || 4));
-            void this.plugin.service.updateSettings({ longBreakInterval: num });
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("专注结束后自动开始休息")
-      .addToggle((toggle) =>
-        toggle.setValue(s.autoStartBreak).onChange((v) => {
-          void this.plugin.service.updateSettings({ autoStartBreak: v });
+        text.setValue(String(s.focusMinutes)).onChange((val) => {
+          const num = Math.max(1, Math.min(180, Number.parseInt(val, 10) || 25));
+          void this.plugin.service.updateSettings({ focusMinutes: num });
         })
       );
 
     new Setting(containerEl)
-      .setName("休息结束后自动开始专注")
+      .setName("番茄组间休息时长（分钟）")
+      .setDesc("每完成一组番茄后的组间休息时长，默认 5 分钟")
+      .addText((text) =>
+        text.setValue(String(s.breakMinutes)).onChange((val) => {
+          const num = Math.max(1, Math.min(60, Number.parseInt(val, 10) || 5));
+          void this.plugin.service.updateSettings({ breakMinutes: num });
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("默认番茄组数")
+      .setDesc("经典番茄计时默认连续执行的组数，默认 4 组")
+      .addText((text) =>
+        text.setValue(String(s.pomodoroSets)).onChange((val) => {
+          const num = Math.max(1, Math.min(12, Number.parseInt(val, 10) || 4));
+          void this.plugin.service.setPomodoroSets(num);
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("默认倒计时时长（分钟）")
+      .setDesc("倒计时模式的默认时长，默认 45 分钟")
+      .addText((text) =>
+        text.setValue(String(s.countdownMinutes)).onChange((val) => {
+          const num = Math.max(1, Math.min(240, Number.parseInt(val, 10) || 45));
+          void this.plugin.service.setCountdownMinutes(num);
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("番茄多组自动连播")
+      .setDesc("一组番茄结束后自动进入组间休息并继续下一组")
       .addToggle((toggle) =>
-        toggle.setValue(s.autoStartFocus).onChange((v) => {
-          void this.plugin.service.updateSettings({ autoStartFocus: v });
+        toggle.setValue(s.autoStartNextSet).onChange((v) => {
+          void this.plugin.service.updateSettings({ autoStartNextSet: v });
         })
       );
 
     new Setting(containerEl)
       .setName("完成提示音")
-      .setDesc("专注或休息倒计时结束时播放轻柔提示音")
+      .setDesc("计时结束时播放轻柔提示音")
       .addToggle((toggle) =>
         toggle.setValue(s.soundEnabled).onChange((v) => {
           void this.plugin.service.updateSettings({ soundEnabled: v });

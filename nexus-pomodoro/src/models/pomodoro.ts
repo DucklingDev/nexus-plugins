@@ -1,8 +1,9 @@
 export const POMODORO_NAMESPACE = "nexus-pomodoro";
 export const TODO_NAMESPACE = "nexus-todo";
-export const POMODORO_SCHEMA_VERSION = 2;
+export const POMODORO_SCHEMA_VERSION = 3;
 
-export type PomodoroMode = "focus" | "shortBreak" | "longBreak";
+export type TimerMode = "pomodoro" | "countdown" | "stopwatch";
+export type PomodoroSubPhase = "focus" | "break";
 export type TimerStatus = "idle" | "running" | "paused";
 export type FocusTargetType = "custom" | "folder" | "todo";
 export type StatsRange = "today" | "week" | "month" | "all";
@@ -26,42 +27,56 @@ export interface TodoTaskOption {
 
 export interface PomodoroSettings {
   focusMinutes: number;
-  shortBreakMinutes: number;
-  longBreakMinutes: number;
-  longBreakInterval: number;
-  autoStartBreak: boolean;
-  autoStartFocus: boolean;
+  breakMinutes: number;
+  pomodoroSets: number;
+  countdownMinutes: number;
+  autoStartNextSet: boolean;
   soundEnabled: boolean;
   updatedAt: number;
 }
 
 export const DEFAULT_POMODORO_SETTINGS: PomodoroSettings = {
   focusMinutes: 25,
-  shortBreakMinutes: 5,
-  longBreakMinutes: 15,
-  longBreakInterval: 4,
-  autoStartBreak: false,
-  autoStartFocus: false,
+  breakMinutes: 5,
+  pomodoroSets: 4,
+  countdownMinutes: 45,
+  autoStartNextSet: true,
   soundEnabled: true,
   updatedAt: 0
 };
 
 export interface ActiveTimerState {
-  mode: PomodoroMode;
+  mode: TimerMode;
   status: TimerStatus;
+  /** Classic Pomodoro: current sub-phase (focus vs break between sets) */
+  subPhase: PomodoroSubPhase;
+  /** Classic Pomodoro: total planned sets (e.g. 4) */
+  totalSets: number;
+  /** Classic Pomodoro: 1-based current set index (1..totalSets) */
+  currentSet: number;
+  /** Countdown: configured duration in minutes (default 45) */
+  countdownMinutes: number;
+  /** Total duration of current countdown/pomodoro phase in ms (0 for stopwatch) */
   durationMs: number;
+  /** Remaining ms when idle/paused (pomodoro & countdown) */
   remainingMs: number;
+  /** Accumulated elapsed ms when paused (stopwatch) */
+  elapsedMs: number;
+  /** Epoch ms when the current running stretch started */
   startedAt: number | null;
+  /** Epoch ms when the original focus session began (for log display & dedup) */
+  sessionStartedAt: number | null;
+  /** Epoch ms when running pomodoro/countdown phase is scheduled to end */
   endAt: number | null;
+  /** Optional focus task label */
   label: string;
   target?: FocusTarget | null;
-  cycleCount: number;
   updatedAt: number;
 }
 
 export interface FocusSession {
   id: string;
-  mode: "focus";
+  mode: "focus" | TimerMode;
   label: string;
   target?: FocusTarget | null;
   durationMinutes: number;
@@ -122,17 +137,6 @@ export interface DetailedPomodoroStats {
   filteredSessions: FocusSession[];
 }
 
-export function createUuid(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (ch) => {
-    const r = (Math.random() * 16) | 0;
-    const v = ch === "x" ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
-}
-
 export function nextTimestamp(previous = 0, now = Date.now()): number {
   return Math.max(now, previous + 1);
 }
@@ -141,50 +145,51 @@ export function sessionStorageKey(id: string): string {
   return `sess-${id}`;
 }
 
-export function modeDurationMs(mode: PomodoroMode, settings: PomodoroSettings): number {
-  if (mode === "shortBreak") return Math.max(1, settings.shortBreakMinutes) * 60_000;
-  if (mode === "longBreak") return Math.max(1, settings.longBreakMinutes) * 60_000;
-  return Math.max(1, settings.focusMinutes) * 60_000;
-}
+export function createDefaultTimerState(
+  settings: PomodoroSettings = DEFAULT_POMODORO_SETTINGS,
+  mode: TimerMode = "pomodoro"
+): ActiveTimerState {
+  const focusMs = Math.max(1, settings.focusMinutes) * 60_000;
+  const countdownMins = Math.max(1, settings.countdownMinutes);
+  const durationMs =
+    mode === "pomodoro" ? focusMs : mode === "countdown" ? countdownMins * 60_000 : 0;
 
-export function createDefaultTimerState(settings: PomodoroSettings = DEFAULT_POMODORO_SETTINGS): ActiveTimerState {
-  const durationMs = modeDurationMs("focus", settings);
   return {
-    mode: "focus",
+    mode,
     status: "idle",
+    subPhase: "focus",
+    totalSets: Math.max(1, settings.pomodoroSets),
+    currentSet: 1,
+    countdownMinutes: countdownMins,
     durationMs,
     remainingMs: durationMs,
+    elapsedMs: 0,
     startedAt: null,
+    sessionStartedAt: null,
     endAt: null,
     label: "",
     target: null,
-    cycleCount: 0,
     updatedAt: 0
   };
 }
 
-export function isPomodoroMode(val: unknown): val is PomodoroMode {
-  return val === "focus" || val === "shortBreak" || val === "longBreak";
-}
-
-export function isFocusTarget(val: unknown): val is FocusTarget {
-  if (!val || typeof val !== "object") return false;
-  const o = val as Record<string, unknown>;
-  return (
-    (o.type === "custom" || o.type === "folder" || o.type === "todo") &&
-    typeof o.id === "string" &&
-    typeof o.name === "string"
-  );
+export function isTimerMode(val: unknown): val is TimerMode {
+  return val === "pomodoro" || val === "countdown" || val === "stopwatch";
 }
 
 export function isActiveTimerState(val: unknown): val is ActiveTimerState {
   if (!val || typeof val !== "object") return false;
   const o = val as Record<string, unknown>;
   return (
-    isPomodoroMode(o.mode) &&
+    isTimerMode(o.mode) &&
     (o.status === "idle" || o.status === "running" || o.status === "paused") &&
+    (o.subPhase === "focus" || o.subPhase === "break") &&
+    typeof o.totalSets === "number" &&
+    typeof o.currentSet === "number" &&
+    typeof o.countdownMinutes === "number" &&
     typeof o.durationMs === "number" &&
     typeof o.remainingMs === "number" &&
+    typeof o.elapsedMs === "number" &&
     typeof o.updatedAt === "number"
   );
 }
@@ -194,7 +199,7 @@ export function isFocusSession(val: unknown): val is FocusSession {
   const o = val as Record<string, unknown>;
   return (
     typeof o.id === "string" &&
-    o.mode === "focus" &&
+    (o.mode === "focus" || isTimerMode(o.mode)) &&
     typeof o.durationMinutes === "number" &&
     typeof o.completedAt === "number" &&
     typeof o.updatedAt === "number" &&
@@ -207,16 +212,31 @@ export function isPomodoroSettings(val: unknown): val is PomodoroSettings {
   const o = val as Record<string, unknown>;
   return (
     typeof o.focusMinutes === "number" &&
-    typeof o.shortBreakMinutes === "number" &&
-    typeof o.longBreakMinutes === "number" &&
+    typeof o.countdownMinutes === "number" &&
+    typeof o.pomodoroSets === "number" &&
     typeof o.updatedAt === "number"
   );
 }
 
 export function formatCountdown(ms: number): string {
   const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
-  const mins = Math.floor(totalSeconds / 60);
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
   const secs = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export function formatStopwatch(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
@@ -255,10 +275,10 @@ export function formatMinutesLabel(totalMinutes: number): string {
   return m === 0 ? `${h} 小时` : `${h}h ${m}m`;
 }
 
-export function modeTitle(mode: PomodoroMode): string {
-  if (mode === "shortBreak") return "短休息";
-  if (mode === "longBreak") return "长休息";
-  return "专注";
+export function modeTitle(mode: TimerMode): string {
+  if (mode === "countdown") return "倒计时";
+  if (mode === "stopwatch") return "正计时";
+  return "番茄计时";
 }
 
 const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
@@ -300,7 +320,6 @@ export function computeDetailedStats(
   const todayKey = toLocalDateKey(now);
   const todayStart = startOfDayMs(now);
 
-  // Range start cutoff
   let rangeStart = 0;
   let spanDays = 1;
   if (range === "today") {
@@ -343,7 +362,6 @@ export function computeDetailedStats(
 
   const today = byDayAll.get(todayKey) ?? { count: 0, minutes: 0 };
 
-  // Streaks
   let streakDays = 0;
   const cursor = new Date(now);
   cursor.setHours(12, 0, 0, 0);
@@ -356,7 +374,6 @@ export function computeDetailedStats(
   }
   const bestStreakDays = Math.max(streakDays, computeBestStreak(new Set(byDayAll.keys())));
 
-  // Filter sessions for selected range
   const filteredSessions =
     range === "all" ? active : active.filter((s) => s.completedAt >= rangeStart);
 
@@ -380,7 +397,6 @@ export function computeDetailedStats(
     rangeMinutes += s.durationMinutes;
     activeRangeDays.add(toLocalDateKey(s.completedAt));
 
-    // Target breakdown
     const tType: FocusTargetType = s.target?.type ?? "custom";
     const tName = (s.target?.name || s.label || "自由专注").trim();
     const tKey = `${tType}:${s.target?.id || tName}`;
@@ -389,7 +405,6 @@ export function computeDetailedStats(
     tb.minutes += s.durationMinutes;
     targetMap.set(tKey, tb);
 
-    // Time-of-day slot
     const hr = new Date(s.startedAt || s.completedAt).getHours();
     const slotIdx =
       hr < 6 ? 0 : hr < 9 ? 1 : hr < 12 ? 2 : hr < 14 ? 3 : hr < 18 ? 4 : hr < 22 ? 5 : 6;
@@ -419,7 +434,6 @@ export function computeDetailedStats(
     }
   }
 
-  // Trend bars by range
   const trendBars: TrendBarItem[] = [];
   let trendTitle = "近 7 天专注趋势";
 

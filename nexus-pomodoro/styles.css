@@ -244,12 +244,16 @@
   gap: 22px;
 }
 
-.np-timer-card.is-shortBreak {
+.np-timer-card.is-pomodoro-break {
   --np-accent: #10b981;
 }
 
-.np-timer-card.is-longBreak {
-  --np-accent: #3b82f6;
+.np-timer-card.is-countdown {
+  --np-accent: #6366f1;
+}
+
+.np-timer-card.is-stopwatch {
+  --np-accent: #0ea5e9;
 }
 
 .np-ring-wrap {
@@ -299,6 +303,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.np-time-text.is-long {
+  font-size: 40px;
+}
+
 .np-phase-hint {
   font-size: 13px;
   color: var(--text-muted);
@@ -322,7 +330,167 @@
 
 .np-cycle-dot.is-done {
   background: var(--np-accent);
-  transform: scale(1.15);
+  transform: scale(1.1);
+}
+
+.np-cycle-dot.is-current {
+  background: transparent;
+  border: 2px solid var(--np-accent);
+  transform: scale(1.2);
+}
+
+/* --- Inline Mode Config Bar (Pomodoro Sets / Countdown Duration / Stopwatch Hint) --- */
+.np-mode-config {
+  width: 100%;
+  max-width: 360px;
+}
+
+.np-config-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.np-config-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.np-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.np-step-btn {
+  width: 24px !important;
+  min-width: 24px !important;
+  height: 24px !important;
+  min-height: 24px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  border: none !important;
+  background: transparent !important;
+  color: var(--text-normal) !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer;
+  box-shadow: none !important;
+}
+
+.np-step-btn:hover:not(:disabled) {
+  background: var(--background-modifier-hover) !important;
+}
+
+.np-step-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.np-step-btn svg {
+  width: 13px !important;
+  height: 13px !important;
+}
+
+.np-step-val {
+  font-size: 12.5px;
+  font-weight: 650;
+  min-width: 34px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.np-preset-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.np-preset-pill {
+  height: 26px !important;
+  padding: 0 9px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--background-modifier-border) !important;
+  background: var(--background-primary) !important;
+  color: var(--text-muted) !important;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: none !important;
+}
+
+.np-preset-pill.is-active {
+  background: var(--np-accent) !important;
+  border-color: var(--np-accent) !important;
+  color: #ffffff !important;
+  font-weight: 600;
+}
+
+.np-preset-pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.np-min-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.np-min-input {
+  width: 44px;
+  height: 24px !important;
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.np-min-input:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.np-min-unit {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.np-stopwatch-hint {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.np-secondary-btn.is-hidden {
+  display: none !important;
+}
+
+.np-secondary-btn.is-finish-active {
+  background: rgba(16, 185, 129, 0.16) !important;
+  border-color: #10b981 !important;
+  color: #10b981 !important;
+}
+
+.np-secondary-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
 }
 
 /* --- Focus Target Selector Bar --- */
