@@ -335,6 +335,11 @@ export class NexusPomodoroView extends ItemView {
     if (!wrap) return;
     wrap.empty();
 
+    // Hide focus target selector during Short Break / Long Break
+    const isFocus = this.service.timer.mode === "focus";
+    wrap.toggleClass("is-hidden", !isFocus);
+    if (!isFocus) return;
+
     const target = this.service.timer.target ?? null;
     const label = target?.name || this.service.timer.label;
     const hasTarget = Boolean(label);

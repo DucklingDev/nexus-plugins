@@ -334,6 +334,10 @@
   gap: 6px;
 }
 
+.np-target-bar.is-hidden {
+  display: none;
+}
+
 .np-target-btn {
   flex: 1;
   min-width: 0;
