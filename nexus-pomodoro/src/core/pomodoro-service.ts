@@ -11,6 +11,7 @@ import {
   type StatsRange,
   TODO_NAMESPACE,
   type TimerMode,
+  type TodoGoalOption,
   type TodoTaskOption,
   computeDetailedStats,
   createDefaultTimerState,
@@ -940,5 +941,87 @@ export class PomodoroService {
       if (!a.dueDate && b.dueDate) return 1;
       return b.priority - a.priority || a.title.localeCompare(b.title);
     });
+  }
+
+  async listTodoGoals(fallbackLocalLoader?: () => Promise<unknown>): Promise<TodoGoalOption[]> {
+    const rawGoals: Array<Record<string, unknown>> = [];
+    const rawTasks: Array<Record<string, unknown>> = [];
+
+    if (!this.sdk) this.tryAttachSdk();
+    if (this.sdk) {
+      try {
+        const entries = await this.sdk.storage.list(TODO_NAMESPACE);
+        for (const entry of entries) {
+          if (entry.key.includes(".conflict-") || !entry.value || typeof entry.value !== "object") continue;
+          const v = entry.value as Record<string, unknown>;
+          if (entry.key.startsWith("goal-")) rawGoals.push(v);
+          else if (entry.key.startsWith("task-")) rawTasks.push(v);
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    if (rawGoals.length === 0 && fallbackLocalLoader) {
+      try {
+        const localData = (await fallbackLocalLoader()) as {
+          goals?: Record<string, Record<string, unknown>>;
+          tasks?: Record<string, Record<string, unknown>>;
+        } | null;
+        if (localData?.goals) {
+          for (const g of Object.values(localData.goals)) {
+            if (g) rawGoals.push(g);
+          }
+        }
+        if (localData?.tasks) {
+          for (const t of Object.values(localData.tasks)) {
+            if (t) rawTasks.push(t);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const taskCounts = new Map<string, { total: number; done: number }>();
+    for (const t of rawTasks) {
+      if (t.deletedAt !== null || typeof t.goalId !== "string" || !t.goalId) continue;
+      const cur = taskCounts.get(t.goalId) ?? { total: 0, done: 0 };
+      cur.total += 1;
+      if (t.completed === true) cur.done += 1;
+      taskCounts.set(t.goalId, cur);
+    }
+
+    const out: TodoGoalOption[] = [];
+    const seen = new Set<string>();
+    for (const g of rawGoals) {
+      if (
+        typeof g.id !== "string" ||
+        typeof g.title !== "string" ||
+        !g.title.trim() ||
+        g.deletedAt !== null ||
+        g.archived === true ||
+        seen.has(g.id)
+      ) {
+        continue;
+      }
+      seen.add(g.id);
+      const tc = taskCounts.get(g.id);
+      const percent =
+        tc && tc.total > 0
+          ? Math.round((tc.done / tc.total) * 100)
+          : typeof g.manualProgress === "number"
+            ? Math.max(0, Math.min(100, Math.round(g.manualProgress)))
+            : 0;
+      out.push({
+        id: g.id,
+        title: g.title.trim(),
+        color: typeof g.color === "string" ? g.color : "#10b981",
+        targetDate: typeof g.targetDate === "string" ? g.targetDate : null,
+        percent
+      });
+    }
+
+    return out.sort((a, b) => a.title.localeCompare(b.title));
   }
 }

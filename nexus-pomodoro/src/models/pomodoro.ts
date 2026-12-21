@@ -5,7 +5,7 @@ export const POMODORO_SCHEMA_VERSION = 3;
 export type TimerMode = "pomodoro" | "countdown" | "stopwatch";
 export type PomodoroSubPhase = "focus" | "break";
 export type TimerStatus = "idle" | "running" | "paused";
-export type FocusTargetType = "custom" | "folder" | "todo";
+export type FocusTargetType = "custom" | "folder" | "todo" | "goal";
 export type StatsRange = "today" | "week" | "month" | "all";
 
 export interface FocusTarget {
@@ -23,6 +23,14 @@ export interface TodoTaskOption {
   listColor: string;
   dueDate: string | null;
   priority: number;
+}
+
+export interface TodoGoalOption {
+  id: string;
+  title: string;
+  color: string;
+  targetDate: string | null;
+  percent: number;
 }
 
 export interface PomodoroSettings {

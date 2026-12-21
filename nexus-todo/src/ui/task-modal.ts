@@ -5,6 +5,7 @@ import {
   LIST_COLORS,
   PRIORITY_LABELS,
   type TaskPriority,
+  type TodoGoal,
   type TodoList,
   type TodoTask,
   parseTaskDateFromTitle,
@@ -22,6 +23,7 @@ export class TaskEditorModal extends Modal {
   private notesVal: string;
   private imagesVal: string[];
   private listIdVal: string;
+  private goalIdVal: string;
   private dueDateVal: string;
   private priorityVal: TaskPriority;
   private imageGridEl!: HTMLDivElement;
@@ -34,6 +36,7 @@ export class TaskEditorModal extends Modal {
       mode: "create" | "edit";
       task?: TodoTask;
       defaultListId?: string;
+      defaultGoalId?: string | null;
       defaultDueDate?: string | null;
     }
   ) {
@@ -42,6 +45,7 @@ export class TaskEditorModal extends Modal {
     this.notesVal = opts.task?.notes ?? "";
     this.imagesVal = [...(opts.task?.images ?? [])];
     this.listIdVal = opts.task?.listId ?? opts.defaultListId ?? INBOX_LIST_ID;
+    this.goalIdVal = opts.task?.goalId ?? opts.defaultGoalId ?? "";
     this.dueDateVal = opts.task?.dueDate ?? opts.defaultDueDate ?? "";
     this.priorityVal = opts.task?.priority ?? 0;
   }
@@ -163,6 +167,22 @@ export class TaskEditorModal extends Modal {
       this.priorityVal = Number(prioSelect.value) as TaskPriority;
     });
 
+    // Long-Term Goal selector
+    const activeGoals = this.service.getActiveGoals(false);
+    if (activeGoals.length > 0 || this.goalIdVal) {
+      const goalField = contentEl.createDiv({ cls: "nt-field nt-goal-field" });
+      goalField.createEl("label", { text: "关联长期目标（可选）" });
+      const goalSelect = goalField.createEl("select", { cls: "dropdown nt-select" });
+      goalSelect.createEl("option", { value: "", text: "不关联长期目标" });
+      for (const g of activeGoals) {
+        goalSelect.createEl("option", { value: g.id, text: g.title });
+      }
+      goalSelect.value = this.goalIdVal;
+      goalSelect.addEventListener("change", () => {
+        this.goalIdVal = goalSelect.value;
+      });
+    }
+
     // Due date field + quick chips
     const dateField = contentEl.createDiv({ cls: "nt-field nt-date-field" });
     dateField.createEl("label", { text: "截止日期" });
@@ -233,6 +253,7 @@ export class TaskEditorModal extends Modal {
           notes: this.notesVal,
           images: this.imagesVal,
           listId: this.listIdVal,
+          goalId: this.goalIdVal || null,
           dueDate: this.dueDateVal || null,
           priority: this.priorityVal
         });
@@ -245,6 +266,7 @@ export class TaskEditorModal extends Modal {
           notes: this.notesVal,
           images: this.imagesVal,
           listId: this.listIdVal,
+          goalId: this.goalIdVal || null,
           dueDate: this.dueDateVal || parsed.dueDate || null,
           priority: this.priorityVal
         });
@@ -379,5 +401,166 @@ export class ListEditorModal extends Modal {
     });
 
     window.setTimeout(() => input.focus(), 20);
+  }
+}
+
+export class GoalEditorModal extends Modal {
+  private titleVal: string;
+  private notesVal: string;
+  private colorVal: string;
+  private targetDateVal: string;
+  private manualProgressVal: number;
+
+  constructor(
+    app: App,
+    private readonly service: TodoService,
+    private readonly existing?: TodoGoal
+  ) {
+    super(app);
+    this.titleVal = existing?.title ?? "";
+    this.notesVal = existing?.notes ?? "";
+    this.colorVal = existing?.color ?? LIST_COLORS[0]!;
+    this.targetDateVal = existing?.targetDate ?? "";
+    this.manualProgressVal = existing?.manualProgress ?? 0;
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass("nt-modal");
+
+    contentEl.createEl("h3", {
+      cls: "nt-modal-title",
+      text: this.existing ? "编辑长期目标" : "新建长期目标"
+    });
+
+    const titleInput = contentEl.createEl("input", {
+      type: "text",
+      cls: "nt-input nt-title-input",
+      placeholder: "例如：完成 ICT 全部课程、今年读完 24 本书…",
+      value: this.titleVal
+    });
+    titleInput.addEventListener("input", () => {
+      this.titleVal = titleInput.value;
+    });
+
+    const notesInput = contentEl.createEl("textarea", {
+      cls: "nt-textarea",
+      placeholder: "目标说明或衡量标准（可选）",
+      attr: { rows: "2" }
+    });
+    notesInput.value = this.notesVal;
+    notesInput.addEventListener("input", () => {
+      this.notesVal = notesInput.value;
+    });
+
+    // Target deadline
+    const dateField = contentEl.createDiv({ cls: "nt-field nt-date-field" });
+    dateField.createEl("label", { text: "目标截止日期（可选）" });
+    const dateRow = dateField.createDiv({ cls: "nt-date-row" });
+    const dateInput = dateRow.createEl("input", {
+      type: "date",
+      cls: "nt-input",
+      value: this.targetDateVal
+    });
+    dateInput.addEventListener("input", () => {
+      this.targetDateVal = dateInput.value;
+    });
+    const clearDateBtn = dateRow.createEl("button", { cls: "nt-chip-btn", text: "清除", attr: { type: "button" } });
+    clearDateBtn.addEventListener("click", () => {
+      this.targetDateVal = "";
+      dateInput.value = "";
+    });
+
+    // Manual progress slider (used when no linked tasks exist)
+    const linkedCount = this.existing ? this.service.getGoalTasks(this.existing.id).length : 0;
+    if (linkedCount === 0) {
+      const progField = contentEl.createDiv({ cls: "nt-field nt-goal-prog-field" });
+      const progLabel = progField.createEl("label", { text: `当前进度：${this.manualProgressVal}%（关联任务后自动计算）` });
+      const slider = progField.createEl("input", {
+        type: "range",
+        cls: "nt-range-slider",
+        attr: { min: "0", max: "100", step: "5", value: String(this.manualProgressVal) }
+      });
+      slider.addEventListener("input", () => {
+        this.manualProgressVal = Number(slider.value);
+        progLabel.setText(`当前进度：${this.manualProgressVal}%（关联任务后自动计算）`);
+      });
+    }
+
+    // Color swatches
+    const colorRow = contentEl.createDiv({ cls: "nt-color-row" });
+    const swatches: HTMLButtonElement[] = [];
+    for (const c of LIST_COLORS) {
+      const btn = colorRow.createEl("button", {
+        cls: `nt-color-swatch${this.colorVal === c ? " is-active" : ""}`,
+        attr: { type: "button", "aria-label": c }
+      });
+      btn.style.backgroundColor = c;
+      btn.addEventListener("click", () => {
+        this.colorVal = c;
+        swatches.forEach((s) => s.removeClass("is-active"));
+        btn.addClass("is-active");
+      });
+      swatches.push(btn);
+    }
+
+    const footer = contentEl.createDiv({ cls: "nt-modal-footer" });
+    if (this.existing) {
+      const delBtn = footer.createEl("button", {
+        cls: "nt-btn-danger",
+        text: "删除目标",
+        attr: { type: "button" }
+      });
+      delBtn.addEventListener("click", async () => {
+        await this.service.deleteGoal(this.existing!.id);
+        new Notice("已删除长期目标（关联的日常任务已保留）");
+        this.close();
+      });
+    }
+
+    const right = footer.createDiv({ cls: "nt-modal-footer-right" });
+    right.createEl("button", { text: "取消", attr: { type: "button" } }).addEventListener("click", () => this.close());
+    const saveBtn = right.createEl("button", {
+      cls: "mod-cta",
+      text: this.existing ? "保存" : "创建目标",
+      attr: { type: "button" }
+    });
+
+    const submit = async () => {
+      if (!this.titleVal.trim()) {
+        new Notice("请输入目标名称");
+        titleInput.focus();
+        return;
+      }
+      if (this.existing) {
+        await this.service.updateGoal(this.existing.id, {
+          title: this.titleVal,
+          notes: this.notesVal,
+          color: this.colorVal,
+          targetDate: this.targetDateVal || null,
+          manualProgress: this.manualProgressVal
+        });
+      } else {
+        await this.service.createGoal({
+          title: this.titleVal,
+          notes: this.notesVal,
+          color: this.colorVal,
+          targetDate: this.targetDateVal || null,
+          manualProgress: this.manualProgressVal
+        });
+      }
+      this.close();
+    };
+
+    saveBtn.addEventListener("click", () => void submit());
+    titleInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submit();
+      }
+    });
+
+    window.setTimeout(() => titleInput.focus(), 20);
   }
 }

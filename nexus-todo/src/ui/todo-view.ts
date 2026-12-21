@@ -6,9 +6,11 @@ import {
   PRIORITY_LABELS,
   type SmartViewId,
   type TaskPriority,
+  type TodoGoal,
   type TodoList,
   type TodoTask,
   formatDueDateLabel,
+  formatFocusMinutes,
   parseTaskDateFromTitle,
   todayDateString
 } from "../models/todo";
@@ -17,7 +19,7 @@ import {
   openTodoImageLightbox,
   resolveVaultImageUrl
 } from "./image-utils";
-import { ListEditorModal, TaskEditorModal } from "./task-modal";
+import { GoalEditorModal, ListEditorModal, TaskEditorModal } from "./task-modal";
 
 export const VIEW_TYPE_NEXUS_TODO = "nexus-todo-view";
 
@@ -25,6 +27,7 @@ const SMART_VIEWS: Array<{ id: SmartViewId; label: string; icon: string }> = [
   { id: "today", label: "今天", icon: "sun" },
   { id: "inbox", label: "收集箱", icon: "inbox" },
   { id: "upcoming", label: "即将到来", icon: "calendar" },
+  { id: "goals", label: "长期目标", icon: "target" },
   { id: "all", label: "全部任务", icon: "layers" },
   { id: "completed", label: "已完成", icon: "check-circle-2" }
 ];
@@ -45,6 +48,7 @@ export class NexusTodoView extends ItemView {
   private syncBadgeEl!: HTMLSpanElement;
   private headerTitleEl!: HTMLElement;
   private headerCountEl!: HTMLSpanElement;
+  private quickBarEl!: HTMLDivElement;
   private quickInputEl!: HTMLInputElement;
   private quickDueBtnEl!: HTMLButtonElement;
   private quickPrioBtnEl!: HTMLButtonElement;
@@ -86,6 +90,10 @@ export class NexusTodoView extends ItemView {
   }
 
   openQuickAddModal(): void {
+    if (this.activeNav === "goals") {
+      new GoalEditorModal(this.app, this.service).open();
+      return;
+    }
     const defaultListId = this.activeNav.startsWith("list:") ? this.activeNav.slice(5) : INBOX_LIST_ID;
     const defaultDueDate = this.activeNav === "today" ? todayDateString() : null;
     new TaskEditorModal(this.app, this.service, {
@@ -199,6 +207,7 @@ export class NexusTodoView extends ItemView {
 
     // Inline Quick-Add Bar
     const quickBar = main.createDiv({ cls: "nt-quick-bar" });
+    this.quickBarEl = quickBar;
     const quickRow = quickBar.createDiv({ cls: "nt-quick-input-row" });
     const quickIcon = quickRow.createSpan({ cls: "nt-quick-icon" });
     setIcon(quickIcon, "plus");
@@ -449,6 +458,13 @@ export class NexusTodoView extends ItemView {
   }
 
   private renderTasks(): void {
+    if (this.activeNav === "goals") {
+      this.quickBarEl?.addClass("is-hidden");
+      this.renderGoalsView();
+      return;
+    }
+    this.quickBarEl?.removeClass("is-hidden");
+
     const tasks = this.service.queryTasks(this.activeNav, this.searchQuery);
     this.headerTitleEl.setText(this.getActiveTitle());
     this.headerCountEl.setText(String(tasks.length));
@@ -474,12 +490,160 @@ export class NexusTodoView extends ItemView {
     }
 
     const listMap = new Map(this.service.getActiveLists().map((l) => [l.id, l]));
+    const goalMap = new Map(this.service.getActiveGoals(true).map((g) => [g.id, g]));
     for (const task of tasks) {
-      this.renderTaskRow(task, listMap);
+      this.renderTaskRow(task, listMap, goalMap);
     }
   }
 
-  private renderTaskRow(task: TodoTask, listMap: Map<string, TodoList>): void {
+  private renderGoalsView(): void {
+    const q = this.searchQuery.trim().toLowerCase();
+    const goals = this.service
+      .getActiveGoals(false)
+      .filter((g) => !q || g.title.toLowerCase().includes(q) || g.notes.toLowerCase().includes(q));
+
+    this.headerTitleEl.setText("长期目标");
+    this.headerCountEl.setText(String(goals.length));
+    this.taskListEl.empty();
+
+    const topAction = this.taskListEl.createDiv({ cls: "nt-goal-top-bar" });
+    const createBtn = topAction.createEl("button", {
+      cls: "mod-cta nt-goal-create-btn",
+      attr: { type: "button" },
+      text: "+ 新建长期目标"
+    });
+    createBtn.addEventListener("click", () => {
+      new GoalEditorModal(this.app, this.service).open();
+    });
+
+    if (goals.length === 0) {
+      const empty = this.taskListEl.createDiv({ cls: "nt-empty" });
+      empty.createDiv({
+        cls: "nt-empty-title",
+        text: q ? "没有找到匹配的长期目标" : "还没有设定长期目标"
+      });
+      empty.createDiv({
+        cls: "nt-empty-desc",
+        text: "创建长期目标并拆解日常任务，勾选任务自动推进进度，还可直接联动番茄时钟统计专注时长"
+      });
+      return;
+    }
+
+    const grid = this.taskListEl.createDiv({ cls: "nt-goal-list" });
+    for (const goal of goals) {
+      this.renderGoalCard(grid, goal);
+    }
+  }
+
+  private renderGoalCard(parent: HTMLElement, goal: TodoGoal): void {
+    const progress = this.service.getGoalProgress(goal.id);
+    const linkedTasks = this.service.getGoalTasks(goal.id);
+    const focusMinutes = this.service.getGoalFocusMinutes(goal.id);
+
+    const card = parent.createDiv({ cls: "nt-goal-card" });
+    card.style.borderLeftColor = goal.color;
+
+    const head = card.createDiv({ cls: "nt-goal-head" });
+    const headLeft = head.createDiv({ cls: "nt-goal-head-left" });
+    const dot = headLeft.createSpan({ cls: "nt-goal-dot" });
+    dot.style.backgroundColor = goal.color;
+    headLeft.createSpan({ cls: "nt-goal-title", text: goal.title });
+
+    const headRight = head.createDiv({ cls: "nt-goal-head-right" });
+    const editBtn = headRight.createEl("button", {
+      cls: "nt-goal-edit-btn",
+      attr: { type: "button", title: "编辑长期目标" },
+      text: "编辑"
+    });
+    editBtn.addEventListener("click", () => {
+      new GoalEditorModal(this.app, this.service, goal).open();
+    });
+
+    if (goal.notes) {
+      card.createDiv({ cls: "nt-goal-notes", text: goal.notes });
+    }
+
+    // Meta badges: deadline + Pomodoro focus time + task completion count
+    const meta = card.createDiv({ cls: "nt-goal-meta" });
+    if (goal.targetDate) {
+      const due = formatDueDateLabel(goal.targetDate);
+      meta.createSpan({ cls: `nt-meta-chip is-due-${due.status}`, text: `目标日：${due.label}` });
+    }
+    if (focusMinutes > 0) {
+      meta.createSpan({
+        cls: "nt-meta-chip is-focus",
+        text: `🍅 已专注 ${formatFocusMinutes(focusMinutes)}`
+      });
+    }
+    meta.createSpan({
+      cls: "nt-meta-chip",
+      text: progress.isAuto
+        ? `已完成 ${progress.completedTasks}/${progress.totalTasks} 项拆解任务`
+        : "手动进度（添加拆解任务后自动计算）"
+    });
+
+    // Progress bar
+    const progRow = card.createDiv({ cls: "nt-goal-prog-row" });
+    const track = progRow.createDiv({ cls: "nt-goal-prog-track" });
+    const fill = track.createDiv({ cls: "nt-goal-prog-fill" });
+    fill.style.width = `${progress.percent}%`;
+    fill.style.backgroundColor = goal.color;
+    progRow.createSpan({ cls: "nt-goal-prog-pct", text: `${progress.percent}%` });
+
+    // Linked subtasks list
+    if (linkedTasks.length > 0) {
+      const subList = card.createDiv({ cls: "nt-goal-tasks" });
+      for (const task of linkedTasks) {
+        const tRow = subList.createDiv({
+          cls: `nt-goal-task-row${task.completed ? " is-completed" : ""}`
+        });
+        const chk = tRow.createEl("button", {
+          cls: `nt-check-btn is-sm is-p${task.priority}${task.completed ? " is-checked" : ""}`,
+          attr: { type: "button" }
+        });
+        if (task.completed) setIcon(chk, "check");
+        chk.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void this.service.toggleTask(task.id);
+        });
+        const tTitle = tRow.createSpan({ cls: "nt-goal-task-title", text: task.title });
+        tTitle.addEventListener("click", () => {
+          new TaskEditorModal(this.app, this.service, { mode: "edit", task }).open();
+        });
+      }
+    }
+
+    // Inline quick-add subtask linked directly to this goal
+    const addRow = card.createDiv({ cls: "nt-goal-add-row" });
+    const subInput = addRow.createEl("input", {
+      type: "text",
+      cls: "nt-goal-add-input",
+      placeholder: "+ 添加拆解任务到该目标（回车创建）"
+    });
+    const addSubTask = async () => {
+      const raw = subInput.value.trim();
+      if (!raw) return;
+      const parsed = parseTaskDateFromTitle(raw);
+      await this.service.createTask({
+        title: parsed.title,
+        dueDate: parsed.dueDate,
+        goalId: goal.id
+      });
+      subInput.value = "";
+    };
+    subInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void addSubTask();
+      }
+    });
+  }
+
+  private renderTaskRow(
+    task: TodoTask,
+    listMap: Map<string, TodoList>,
+    goalMap: Map<string, TodoGoal>
+  ): void {
     const row = this.taskListEl.createDiv({
       cls: `nt-task-row${task.completed ? " is-completed" : ""}`
     });
@@ -524,10 +688,12 @@ export class NexusTodoView extends ItemView {
       }
     }
 
-    // Meta chips (due date, list name, priority)
+    // Meta chips (due date, list name, goal name, pomodoro focus time, priority)
     const dueInfo = formatDueDateLabel(task.dueDate);
     const listObj = task.listId !== INBOX_LIST_ID ? listMap.get(task.listId) : null;
-    if (dueInfo.label || listObj || task.priority > 0) {
+    const goalObj = task.goalId ? goalMap.get(task.goalId) ?? null : null;
+    const taskFocusMin = this.service.getTaskFocusMinutes(task.id);
+    if (dueInfo.label || listObj || goalObj || taskFocusMin > 0 || task.priority > 0) {
       const meta = body.createDiv({ cls: "nt-task-meta" });
       if (dueInfo.label) {
         meta.createSpan({
@@ -540,6 +706,18 @@ export class NexusTodoView extends ItemView {
         const dot = chip.createSpan({ cls: "nt-mini-dot" });
         dot.style.backgroundColor = listObj.color;
         chip.appendText(listObj.name);
+      }
+      if (goalObj) {
+        meta.createSpan({
+          cls: "nt-meta-chip is-goal",
+          text: `🎯 ${goalObj.title}`
+        });
+      }
+      if (taskFocusMin > 0) {
+        meta.createSpan({
+          cls: "nt-meta-chip is-focus",
+          text: `🍅 ${formatFocusMinutes(taskFocusMin)}`
+        });
       }
       if (task.priority > 0) {
         meta.createSpan({

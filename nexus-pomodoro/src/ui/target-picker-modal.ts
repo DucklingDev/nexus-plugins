@@ -1,10 +1,11 @@
 import { type App, Modal, TFolder, setIcon } from "obsidian";
 import type { PomodoroService } from "../core/pomodoro-service";
-import type { FocusTarget, FocusTargetType, TodoTaskOption } from "../models/pomodoro";
+import type { FocusTarget, FocusTargetType, TodoGoalOption, TodoTaskOption } from "../models/pomodoro";
 
 export class FocusTargetModal extends Modal {
-  private activeTab: FocusTargetType = "todo";
+  private activeTab: FocusTargetType = "goal";
   private searchQuery = "";
+  private todoGoals: TodoGoalOption[] = [];
   private todoTasks: TodoTaskOption[] = [];
   private todoLoading = true;
   private folders: string[] = [];
@@ -32,12 +33,13 @@ export class FocusTargetModal extends Modal {
 
     contentEl.createEl("h3", { cls: "np-modal-title", text: "选择专注目标" });
 
-    // Tabs: Todo 任务 / 笔记文件夹 / 自由目标
-    const tabs = contentEl.createDiv({ cls: "np-modal-tabs" });
+    // Tabs: 长期目标 / Todo 任务 / 笔记文件夹 / 自由目标
+    const tabs = contentEl.createDiv({ cls: "np-modal-tabs is-four" });
     const defs: Array<{ id: FocusTargetType; label: string; icon: string }> = [
-      { id: "todo", label: "Todo 任务", icon: "check-square" },
-      { id: "folder", label: "笔记文件夹", icon: "folder" },
-      { id: "custom", label: "自由目标", icon: "target" }
+      { id: "goal", label: "长期目标", icon: "flag" },
+      { id: "todo", label: "Todo", icon: "check-square" },
+      { id: "folder", label: "文件夹", icon: "folder" },
+      { id: "custom", label: "自由", icon: "target" }
     ];
     this.tabBtns.clear();
     for (const d of defs) {
@@ -107,22 +109,26 @@ export class FocusTargetModal extends Modal {
     this.syncTabs();
     this.renderBody();
 
-    // Load active Todo tasks from Nexus SDK (or fallback to nexus-todo/data.json)
-    void this.service
-      .listTodoTasks(async () => {
-        const path = `${this.app.vault.configDir}/plugins/nexus-todo/data.json`;
-        if (await this.app.vault.adapter.exists(path)) {
-          return JSON.parse(await this.app.vault.adapter.read(path));
-        }
-        return null;
-      })
-      .then((tasks) => {
-        this.todoTasks = tasks;
-        this.todoLoading = false;
-        if (this.activeTab === "todo") {
-          this.renderBody();
-        }
-      });
+    const localTodoFallback = async () => {
+      const path = `${this.app.vault.configDir}/plugins/nexus-todo/data.json`;
+      if (await this.app.vault.adapter.exists(path)) {
+        return JSON.parse(await this.app.vault.adapter.read(path));
+      }
+      return null;
+    };
+
+    // Load active Long-Term Goals & Todo tasks from Nexus SDK (or fallback to nexus-todo/data.json)
+    void Promise.all([
+      this.service.listTodoGoals(localTodoFallback),
+      this.service.listTodoTasks(localTodoFallback)
+    ]).then(([goals, tasks]) => {
+      this.todoGoals = goals;
+      this.todoTasks = tasks;
+      this.todoLoading = false;
+      if (this.activeTab === "goal" || this.activeTab === "todo") {
+        this.renderBody();
+      }
+    });
   }
 
   onClose(): void {
@@ -145,6 +151,43 @@ export class FocusTargetModal extends Modal {
     const list = this.listEl;
     if (!list) return;
     list.empty();
+
+    if (this.activeTab === "goal") {
+      if (this.todoLoading) {
+        list.createDiv({ cls: "np-modal-empty", text: "正在加载长期目标…" });
+        return;
+      }
+      const filtered = this.todoGoals.filter(
+        (g) => !this.searchQuery || g.title.toLowerCase().includes(this.searchQuery)
+      );
+      if (filtered.length === 0) {
+        list.createDiv({
+          cls: "np-modal-empty",
+          text: this.searchQuery ? "没有找到匹配的长期目标" : "暂无长期目标，可在 Nexus Todo 的「长期目标」中创建"
+        });
+        return;
+      }
+      for (const g of filtered) {
+        const isSelected = this.currentTarget?.type === "goal" && this.currentTarget.id === g.id;
+        const row = list.createEl("button", {
+          cls: `np-picker-item${isSelected ? " is-selected" : ""}`,
+          attr: { type: "button" }
+        });
+        const dot = row.createSpan({ cls: "np-picker-dot" });
+        dot.style.backgroundColor = g.color;
+
+        const info = row.createDiv({ cls: "np-picker-info" });
+        info.createDiv({ cls: "np-picker-name", text: g.title });
+        const metaParts = [`当前进度 ${g.percent}%`];
+        if (g.targetDate) metaParts.push(`目标日 ${g.targetDate}`);
+        info.createDiv({ cls: "np-picker-sub", text: metaParts.join(" · ") });
+
+        row.addEventListener("click", () => {
+          this.pick({ type: "goal", id: g.id, name: g.title });
+        });
+      }
+      return;
+    }
 
     if (this.activeTab === "todo") {
       if (this.todoLoading) {

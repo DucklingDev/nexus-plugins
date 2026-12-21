@@ -18,12 +18,14 @@ const RING_RADIUS = 112;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 function iconForTarget(type?: FocusTargetType): string {
+  if (type === "goal") return "flag";
   if (type === "folder") return "folder";
   if (type === "todo") return "check-square";
   return "target";
 }
 
 function tagLabelForTarget(type?: FocusTargetType): string {
+  if (type === "goal") return "目标";
   if (type === "folder") return "文件夹";
   if (type === "todo") return "Todo";
   return "自由";
@@ -281,7 +283,7 @@ export class NexusPomodoroView extends ItemView {
     const detailsGrid = rightCol.createDiv({ cls: "np-details-grid" });
 
     const breakdownCard = detailsGrid.createDiv({ cls: "np-section-card" });
-    breakdownCard.createDiv({ cls: "np-section-title", text: "专注分布（文件夹 / Todo / 主题）" });
+    breakdownCard.createDiv({ cls: "np-section-title", text: "专注分布（目标 / Todo / 文件夹）" });
     this.breakdownWrapEl = breakdownCard.createDiv({ cls: "np-breakdown-list" });
 
     const logCard = detailsGrid.createDiv({ cls: "np-section-card" });
@@ -488,7 +490,7 @@ export class NexusPomodoroView extends ItemView {
 
     pickBtn.createSpan({
       cls: "np-target-text",
-      text: hasTarget ? label : "选择文件夹 / Todo 任务进行专注…"
+      text: hasTarget ? label : "选择长期目标 / Todo / 文件夹进行专注…"
     });
 
     const chevron = pickBtn.createSpan({ cls: "np-target-chevron" });

@@ -1,6 +1,7 @@
 export const TODO_NAMESPACE = "nexus-todo";
+export const POMODORO_NAMESPACE = "nexus-pomodoro";
 export const INBOX_LIST_ID = "inbox";
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type TaskPriority = 0 | 1 | 2 | 3; // 0: 无, 1: 低, 2: 中, 3: 高
 
@@ -13,9 +14,25 @@ export interface TodoList {
   deletedAt: number | null;
 }
 
+export interface TodoGoal {
+  id: string;
+  title: string;
+  notes: string;
+  color: string;
+  /** Optional target deadline YYYY-MM-DD */
+  targetDate: string | null;
+  /** Manual progress 0..100 used when no Todo tasks are linked */
+  manualProgress: number;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
 export interface TodoTask {
   id: string;
   listId: string;
+  goalId?: string | null;
   title: string;
   notes: string;
   images?: string[];
@@ -33,9 +50,10 @@ export interface TodoSnapshot {
   schemaVersion: number;
   lists: Record<string, TodoList>;
   tasks: Record<string, TodoTask>;
+  goals?: Record<string, TodoGoal>;
 }
 
-export type SmartViewId = "today" | "inbox" | "upcoming" | "all" | "completed";
+export type SmartViewId = "today" | "inbox" | "upcoming" | "goals" | "all" | "completed";
 export type ActiveNavId = SmartViewId | `list:${string}`;
 
 export const LIST_COLORS = [
@@ -195,10 +213,34 @@ export function isTodoTask(v: unknown): v is TodoTask {
   );
 }
 
+export function isTodoGoal(v: unknown): v is TodoGoal {
+  const o = v as TodoGoal;
+  return (
+    Boolean(o) &&
+    typeof o.id === "string" &&
+    typeof o.title === "string" &&
+    typeof o.createdAt === "number" &&
+    typeof o.updatedAt === "number" &&
+    (o.deletedAt === null || typeof o.deletedAt === "number")
+  );
+}
+
 export function taskStorageKey(id: string): string {
   return `task-${id}`;
 }
 
 export function listStorageKey(id: string): string {
   return `list-${id}`;
+}
+
+export function goalStorageKey(id: string): string {
+  return `goal-${id}`;
+}
+
+export function formatFocusMinutes(minutes: number): string {
+  if (minutes <= 0) return "";
+  if (minutes < 60) return `${minutes} 分钟`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h} 小时` : `${h}h ${m}m`;
 }
