@@ -6,6 +6,8 @@ import {
   type DashboardMomentItem,
   type DashboardPomodoroSummary,
   type DashboardTaskItem,
+  type HeatmapDayDetail,
+  buildActivityHeatmap,
   extractDomain,
   toLocalDateKey,
   todayDateString
@@ -27,9 +29,15 @@ export interface NexusSDKLike {
   };
 }
 
+export interface VaultActivitySummary {
+  noteDates: string[];
+  momentDates: string[];
+}
+
 export interface DashboardHostAdapter {
   readPluginJson(pluginId: string): Promise<Record<string, unknown> | null>;
   loadRecentMoments(limit: number): Promise<DashboardMomentItem[]>;
+  loadVaultActivityDates?(): Promise<VaultActivitySummary>;
 }
 
 const WATCHED_NAMESPACES = new Set(["nexus-todo", "nexus-pomodoro", "nexus-reader", "bookmarks"]);
@@ -172,32 +180,48 @@ export class DashboardService {
     const nowMs = this.nowFn();
     const todayStr = todayDateString(new Date(nowMs));
 
-    const [todoEntries, pomoEntries, readerEntries, bookmarkEntries, recentMoments] = await Promise.all([
+    const [todoEntries, pomoEntries, readerEntries, bookmarkEntries, recentMoments, vaultActivity] = await Promise.all([
       this.listNamespace("nexus-todo"),
       this.listNamespace("nexus-pomodoro"),
       this.listNamespace("nexus-reader"),
       this.listNamespace("bookmarks"),
-      this.host.loadRecentMoments(3).catch(() => [])
+      this.host.loadRecentMoments(3).catch(() => []),
+      this.host.loadVaultActivityDates?.().catch(() => ({ noteDates: [], momentDates: [] })) ??
+        Promise.resolve({ noteDates: [], momentDates: [] })
     ]);
 
-    // --- 1. Pomodoro Aggregation (also computes focus minutes per goal) ---
+    const heatmapDetail = new Map<string, HeatmapDayDetail>();
+    const bump = (dateKey: string, field: keyof HeatmapDayDetail, amount = 1) => {
+      if (!dateKey || dateKey.length !== 10) return;
+      const cur = heatmapDetail.get(dateKey) ?? { notes: 0, todos: 0, pomodoros: 0, reading: 0, moments: 0 };
+      cur[field] += amount;
+      heatmapDetail.set(dateKey, cur);
+    };
+
+    for (const dk of vaultActivity.noteDates) bump(dk, "notes", 1);
+    for (const dk of vaultActivity.momentDates) bump(dk, "moments", 1);
+
+    // --- 1. Pomodoro Aggregation (also computes focus minutes per goal & heatmap) ---
     const focusByGoal = new Map<string, number>();
     const focusByTask = new Map<string, number>();
-    const pomodoro = await this.buildPomodoroSummary(pomoEntries, nowMs, focusByGoal, focusByTask);
+    const pomodoro = await this.buildPomodoroSummary(pomoEntries, nowMs, focusByGoal, focusByTask, bump);
 
     // --- 2. Todo & Long-Term Goals Aggregation ---
     const { todayTasks, totalPendingTasks, overdueCount, goals } = await this.buildTodoAndGoals(
       todoEntries,
       todayStr,
       focusByGoal,
-      focusByTask
+      focusByTask,
+      bump
     );
 
     // --- 3. Reader Recent Books ---
-    const recentBooks = await this.buildRecentBooks(readerEntries);
+    const recentBooks = await this.buildRecentBooks(readerEntries, bump);
 
     // --- 4. Bookmarks ---
     const bookmarks = await this.buildBookmarks(bookmarkEntries);
+
+    const heatmap = buildActivityHeatmap(heatmapDetail, nowMs);
 
     return {
       syncStatus: this.getSyncStatus(),
@@ -208,7 +232,8 @@ export class DashboardService {
       pomodoro,
       recentBooks,
       bookmarks,
-      recentMoments
+      recentMoments,
+      heatmap
     };
   }
 
@@ -216,7 +241,8 @@ export class DashboardService {
     entries: Array<{ key: string; value: unknown }>,
     nowMs: number,
     focusByGoal: Map<string, number>,
-    focusByTask: Map<string, number>
+    focusByTask: Map<string, number>,
+    bumpHeatmap: (dateKey: string, field: keyof HeatmapDayDetail, amount?: number) => void
   ): Promise<DashboardPomodoroSummary> {
     let rawTimer: Record<string, unknown> | null = null;
     const rawSessions: Array<Record<string, unknown>> = [];
@@ -247,6 +273,7 @@ export class DashboardService {
         continue;
       }
       const dk = toLocalDateKey(s.completedAt);
+      bumpHeatmap(dk, "pomodoros", 1);
       const cur = byDay.get(dk) ?? { count: 0, minutes: 0 };
       cur.count += 1;
       cur.minutes += s.durationMinutes;
@@ -318,7 +345,8 @@ export class DashboardService {
     entries: Array<{ key: string; value: unknown }>,
     todayStr: string,
     focusByGoal: Map<string, number>,
-    focusByTask: Map<string, number>
+    focusByTask: Map<string, number>,
+    bumpHeatmap: (dateKey: string, field: keyof HeatmapDayDetail, amount?: number) => void
   ): Promise<{
     todayTasks: DashboardTaskItem[];
     totalPendingTasks: number;
@@ -385,7 +413,12 @@ export class DashboardService {
         goalTaskStats.set(goalId, cur);
       }
 
-      if (completed) continue;
+      if (completed) {
+        if (typeof t.completedAt === "number") {
+          bumpHeatmap(toLocalDateKey(t.completedAt), "todos", 1);
+        }
+        continue;
+      }
       totalPendingTasks++;
 
       const dueDate = typeof t.dueDate === "string" ? t.dueDate : null;
@@ -457,15 +490,26 @@ export class DashboardService {
     };
   }
 
-  private async buildRecentBooks(entries: Array<{ key: string; value: unknown }>): Promise<DashboardBookItem[]> {
+  private async buildRecentBooks(
+    entries: Array<{ key: string; value: unknown }>,
+    bumpHeatmap: (dateKey: string, field: keyof HeatmapDayDetail, amount?: number) => void
+  ): Promise<DashboardBookItem[]> {
     const progMap = new Map<string, Record<string, unknown>>();
     const metaMap = new Map<string, Record<string, unknown>>();
 
     for (const e of entries) {
       if (!e.value || typeof e.value !== "object") continue;
       const v = e.value as Record<string, unknown>;
-      if (e.key.startsWith("prog-") && typeof v.id === "string") progMap.set(v.id, v);
-      else if (e.key.startsWith("meta-") && typeof v.id === "string") metaMap.set(v.id, v);
+      if (e.key.startsWith("prog-") && typeof v.id === "string") {
+        progMap.set(v.id, v);
+        if (typeof v.lastReadAt === "number" && v.lastReadAt > 0) {
+          bumpHeatmap(toLocalDateKey(v.lastReadAt), "reading", 1);
+        }
+      } else if (e.key.startsWith("meta-") && typeof v.id === "string") {
+        metaMap.set(v.id, v);
+      } else if (e.key.startsWith("note-") && v.deletedAt === null && typeof v.createdAt === "number") {
+        bumpHeatmap(toLocalDateKey(v.createdAt), "reading", 1);
+      }
     }
 
     if (progMap.size === 0 && metaMap.size === 0) {

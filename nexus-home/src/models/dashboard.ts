@@ -75,6 +75,30 @@ export interface DashboardMomentItem {
   imageCount: number;
 }
 
+export interface HeatmapDayDetail {
+  notes: number;
+  todos: number;
+  pomodoros: number;
+  reading: number;
+  moments: number;
+}
+
+export interface HeatmapDayCell {
+  dateKey: string;
+  total: number;
+  level: 0 | 1 | 2 | 3 | 4;
+  detail: HeatmapDayDetail;
+  isFuture: boolean;
+}
+
+export interface ActivityHeatmapData {
+  weeks: HeatmapDayCell[][]; // 53 columns x 7 rows (Sun..Sat)
+  monthLabels: Array<{ weekIndex: number; label: string }>;
+  totalActions: number;
+  activeDays: number;
+  longestStreak: number;
+}
+
 export interface DashboardData {
   syncStatus: "synced" | "connecting" | "local";
   todayTasks: DashboardTaskItem[];
@@ -85,6 +109,7 @@ export interface DashboardData {
   recentBooks: DashboardBookItem[];
   bookmarks: DashboardBookmarkItem[];
   recentMoments: DashboardMomentItem[];
+  heatmap: ActivityHeatmapData;
 }
 
 export function todayDateString(now = new Date()): string {
@@ -144,4 +169,66 @@ export function formatRelativeMomentTime(epochMs: number, now = Date.now()): str
   if (diffHr < 24) return `${diffHr} 小时前`;
   const d = new Date(epochMs);
   return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+export function buildActivityHeatmap(
+  detailByDay: Map<string, HeatmapDayDetail>,
+  nowMs = Date.now()
+): ActivityHeatmapData {
+  const today = new Date(nowMs);
+  today.setHours(12, 0, 0, 0);
+  const todayKey = todayDateString(today);
+
+  // End on Saturday of the current week; start 52 weeks earlier on Sunday (53 columns x 7 rows = 371 cells)
+  const endSat = new Date(today);
+  endSat.setDate(endSat.getDate() + (6 - endSat.getDay()));
+
+  const startSun = new Date(endSat);
+  startSun.setDate(startSun.getDate() - 53 * 7 + 1);
+
+  const weeks: HeatmapDayCell[][] = [];
+  const monthLabels: Array<{ weekIndex: number; label: string }> = [];
+  let lastMonth = -1;
+  let totalActions = 0;
+  let activeDays = 0;
+  let longestStreak = 0;
+  let curStreak = 0;
+
+  const cursor = new Date(startSun);
+  for (let w = 0; w < 53; w++) {
+    const col: HeatmapDayCell[] = [];
+    for (let dow = 0; dow < 7; dow++) {
+      const dk = todayDateString(cursor);
+      const isFuture = dk > todayKey;
+      if (dow === 0) {
+        const m = cursor.getMonth();
+        if (m !== lastMonth) {
+          lastMonth = m;
+          monthLabels.push({ weekIndex: w, label: `${m + 1}月` });
+        }
+      }
+
+      const d = detailByDay.get(dk) ?? { notes: 0, todos: 0, pomodoros: 0, reading: 0, moments: 0 };
+      const total = isFuture ? 0 : d.notes + d.todos + d.pomodoros + d.reading + d.moments;
+      const level: 0 | 1 | 2 | 3 | 4 =
+        total <= 0 ? 0 : total <= 2 ? 1 : total <= 5 ? 2 : total <= 9 ? 3 : 4;
+
+      if (!isFuture) {
+        if (total > 0) {
+          totalActions += total;
+          activeDays++;
+          curStreak++;
+          if (curStreak > longestStreak) longestStreak = curStreak;
+        } else {
+          curStreak = 0;
+        }
+      }
+
+      col.push({ dateKey: dk, total, level, detail: d, isFuture });
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    weeks.push(col);
+  }
+
+  return { weeks, monthLabels, totalActions, activeDays, longestStreak };
 }

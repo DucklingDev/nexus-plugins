@@ -273,6 +273,147 @@
   color: var(--text-faint);
 }
 
+/* --- GitHub-Style 365-Day Activity Heatmap --- */
+.nh-heatmap-card {
+  gap: 10px;
+}
+
+.nh-hm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.nh-hm-summary {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nh-hm-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.nh-hm-scroll {
+  width: 100%;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.nh-hm-board {
+  min-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nh-hm-months {
+  display: grid;
+  grid-template-columns: repeat(53, minmax(10px, 1fr));
+  gap: 3px;
+  padding-left: 22px;
+}
+
+.nh-hm-month-lbl {
+  font-size: 10px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: visible;
+}
+
+.nh-hm-body {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.nh-hm-weekdays {
+  width: 16px;
+  flex-shrink: 0;
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 3px;
+}
+
+.nh-hm-weekday {
+  font-size: 10px;
+  color: var(--text-faint);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  line-height: 1;
+}
+
+.nh-hm-weeks {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(53, minmax(10px, 1fr));
+  gap: 3px;
+}
+
+.nh-hm-col {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 3px;
+}
+
+.nh-hm-cell {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: transform 0.1s ease, outline-color 0.1s ease;
+}
+
+.nh-hm-cell.is-legend {
+  width: 11px;
+  height: 11px;
+  min-width: 11px;
+  min-height: 11px;
+  cursor: default;
+}
+
+.nh-hm-cell:not(.is-legend):not(.is-future):hover {
+  transform: scale(1.22);
+  outline: 1.5px solid var(--text-normal);
+  position: relative;
+  z-index: 2;
+}
+
+.nh-hm-cell.is-future {
+  opacity: 0.18;
+  cursor: default;
+}
+
+/* GitHub Dark & Light theme adaptive contribution greens */
+.theme-dark .nh-hm-cell.is-lvl-0 { background: rgba(255, 255, 255, 0.06); }
+.theme-dark .nh-hm-cell.is-lvl-1 { background: #0e4429; }
+.theme-dark .nh-hm-cell.is-lvl-2 { background: #006d32; }
+.theme-dark .nh-hm-cell.is-lvl-3 { background: #26a641; }
+.theme-dark .nh-hm-cell.is-lvl-4 { background: #39d353; }
+
+.theme-light .nh-hm-cell.is-lvl-0 { background: rgba(0, 0, 0, 0.06); }
+.theme-light .nh-hm-cell.is-lvl-1 { background: #9be9a8; }
+.theme-light .nh-hm-cell.is-lvl-2 { background: #40c463; }
+.theme-light .nh-hm-cell.is-lvl-3 { background: #30a14e; }
+.theme-light .nh-hm-cell.is-lvl-4 { background: #216e39; }
+
+.nh-hm-detail {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- Asymmetric 12-Col Bento Grid --- */
 .nh-bento-grid {
   display: grid;

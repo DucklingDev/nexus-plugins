@@ -68,7 +68,11 @@ describe("Nexus Home V1.0", () => {
             firstImagePath: "",
             imageCount: 0
           }
-        ]
+        ],
+        loadVaultActivityDates: async () => ({
+          noteDates: ["2026-12-22", "2026-12-21"],
+          momentDates: ["2026-12-22"]
+        })
       },
       () => sdk,
       () => now
@@ -88,6 +92,9 @@ describe("Nexus Home V1.0", () => {
     expect(data.recentBooks[0]?.percent).toBe(42);
     expect(data.bookmarks[0]?.domain).toBe("github.com");
     expect(data.recentMoments[0]?.locationName).toBe("上海");
+    expect(data.heatmap.weeks).toHaveLength(53);
+    expect(data.heatmap.activeDays).toBeGreaterThanOrEqual(2);
+    expect(data.heatmap.totalActions).toBeGreaterThanOrEqual(5);
 
     // Completing task directly on dashboard updates Todo storage & pushes goal to 100%
     expect(await svc.completeTodoTask("t1")).toBe(true);

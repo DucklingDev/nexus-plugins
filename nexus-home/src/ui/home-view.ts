@@ -289,7 +289,10 @@ export class NexusHomeView extends ItemView {
       tile.addEventListener("click", () => void this.openPluginView(k.viewType));
     }
 
-    // --- 3. Asymmetric 12-Col Bento Grid ---
+    // --- 3. GitHub-Style 365-Day Activity Contribution Heatmap ---
+    this.renderHeatmapCard(wrap, data);
+
+    // --- 4. Asymmetric 12-Col Bento Grid ---
     const grid = wrap.createDiv({ cls: "nh-bento-grid" });
     this.renderTasksCard(grid, data);
     this.renderGoalsCard(grid, data);
@@ -297,6 +300,88 @@ export class NexusHomeView extends ItemView {
     this.renderReaderCard(grid, data);
     this.renderBookmarksCard(grid, data);
     this.renderMomentsCard(grid, data);
+  }
+
+  private renderHeatmapCard(parent: HTMLElement, data: DashboardData): void {
+    const hm = data.heatmap;
+    const card = parent.createDiv({ cls: "nh-card nh-heatmap-card" });
+
+    const head = card.createDiv({ cls: "nh-hm-head" });
+    const left = head.createDiv({ cls: "nh-card-title-wrap" });
+    const ic = left.createSpan({ cls: "nh-card-ic is-green" });
+    setIcon(ic, "activity");
+    left.createSpan({ cls: "nh-card-title", text: "年度足迹" });
+    left.createSpan({
+      cls: "nh-hm-summary",
+      text: `过去一年 ${hm.totalActions} 次活跃 · 活跃 ${hm.activeDays} 天 · 最长连续 ${hm.longestStreak} 天`
+    });
+
+    const right = head.createDiv({ cls: "nh-hm-legend" });
+    right.createSpan({ text: "少" });
+    for (const lvl of [0, 1, 2, 3, 4]) {
+      right.createSpan({ cls: `nh-hm-cell is-lvl-${lvl} is-legend` });
+    }
+    right.createSpan({ text: "多" });
+
+    // Scrollable heatmap body (auto-scrolls right on mobile so recent months are immediately visible)
+    const scrollWrap = card.createDiv({ cls: "nh-hm-scroll" });
+    const board = scrollWrap.createDiv({ cls: "nh-hm-board" });
+
+    // Month labels row aligned with the 53 week columns
+    const monthRow = board.createDiv({ cls: "nh-hm-months" });
+    const monthByWeek = new Map<number, string>();
+    for (const ml of hm.monthLabels) {
+      monthByWeek.set(ml.weekIndex, ml.label);
+    }
+    for (let w = 0; w < hm.weeks.length; w++) {
+      monthRow.createSpan({ cls: "nh-hm-month-lbl", text: monthByWeek.get(w) ?? "" });
+    }
+
+    const bodyRow = board.createDiv({ cls: "nh-hm-body" });
+    const daysCol = bodyRow.createDiv({ cls: "nh-hm-weekdays" });
+    ["", "一", "", "三", "", "五", ""].forEach((lbl) => {
+      daysCol.createSpan({ cls: "nh-hm-weekday", text: lbl });
+    });
+
+    const weeksGrid = bodyRow.createDiv({ cls: "nh-hm-weeks" });
+    const detailBar = card.createDiv({
+      cls: "nh-hm-detail",
+      text: "悬停或点击任意方块查看当日足迹明细（笔记 · 待办 · 专注 · 阅读 · 动态）"
+    });
+
+    const formatDetail = (cell: (typeof hm.weeks)[number][number]): string => {
+      if (cell.isFuture) return `${cell.dateKey}`;
+      if (cell.total === 0) return `${cell.dateKey} · 当日暂无记录`;
+      const parts: string[] = [];
+      if (cell.detail.notes > 0) parts.push(`笔记 ${cell.detail.notes}`);
+      if (cell.detail.todos > 0) parts.push(`待办 ${cell.detail.todos}`);
+      if (cell.detail.pomodoros > 0) parts.push(`专注 ${cell.detail.pomodoros}`);
+      if (cell.detail.reading > 0) parts.push(`阅读 ${cell.detail.reading}`);
+      if (cell.detail.moments > 0) parts.push(`动态 ${cell.detail.moments}`);
+      return `${cell.dateKey} · 共 ${cell.total} 次活跃（${parts.join(" · ")}）`;
+    };
+
+    for (const week of hm.weeks) {
+      const col = weeksGrid.createDiv({ cls: "nh-hm-col" });
+      for (const cell of week) {
+        const sq = col.createSpan({
+          cls: `nh-hm-cell is-lvl-${cell.level}${cell.isFuture ? " is-future" : ""}`,
+          attr: { title: formatDetail(cell) }
+        });
+        if (!cell.isFuture) {
+          sq.addEventListener("mouseenter", () => {
+            detailBar.setText(formatDetail(cell));
+          });
+          sq.addEventListener("click", () => {
+            detailBar.setText(formatDetail(cell));
+          });
+        }
+      }
+    }
+
+    window.requestAnimationFrame(() => {
+      scrollWrap.scrollLeft = scrollWrap.scrollWidth;
+    });
   }
 
   private createCardHeader(

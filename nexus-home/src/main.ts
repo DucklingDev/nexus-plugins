@@ -3,7 +3,8 @@ import { DashboardService } from "./core/dashboard-service";
 import {
   DEFAULT_HOME_SETTINGS,
   type DashboardMomentItem,
-  type HomeSettings
+  type HomeSettings,
+  toLocalDateKey
 } from "./models/dashboard";
 import { NexusHomeView, VIEW_TYPE_NEXUS_HOME } from "./ui/home-view";
 import { NexusHomeSettingTab } from "./ui/settings-tab";
@@ -29,7 +30,8 @@ export default class NexusHomePlugin extends Plugin {
         }
         return null;
       },
-      loadRecentMoments: async (limit: number) => this.loadRecentMomentsFromVault(limit)
+      loadRecentMoments: async (limit: number) => this.loadRecentMomentsFromVault(limit),
+      loadVaultActivityDates: async () => this.loadVaultActivityDates()
     });
 
     this.service.tryAttachSdk();
@@ -130,6 +132,31 @@ export default class NexusHomePlugin extends Plugin {
     } catch {
       new Notice("请确认对应的 Nexus 插件已开启");
     }
+  }
+
+  private async loadVaultActivityDates(): Promise<{ noteDates: string[]; momentDates: string[] }> {
+    const momentPrefix = `${this.settings.inboxMomentsFolder.replace(/^\/+|\/+$/g, "")}/`;
+    const noteDates: string[] = [];
+    const momentDates: string[] = [];
+    const cutoff = Date.now() - 375 * 86_400_000;
+
+    for (const f of this.app.vault.getMarkdownFiles()) {
+      if (f.path.startsWith(momentPrefix)) {
+        // Parse date from filename YYYY-MM-DD-... if present, else mtime
+        const m = f.name.match(/^(\d{4}-\d{2}-\d{2})/);
+        if (m?.[1]) {
+          momentDates.push(m[1]);
+        } else if (f.stat.mtime >= cutoff) {
+          momentDates.push(toLocalDateKey(f.stat.mtime));
+        }
+        continue;
+      }
+      if (f.path.startsWith(".obsidian/") || f.path.startsWith(".trash/")) continue;
+      if (f.stat.mtime >= cutoff) {
+        noteDates.push(toLocalDateKey(f.stat.mtime));
+      }
+    }
+    return { noteDates, momentDates };
   }
 
   private async loadRecentMomentsFromVault(limit: number): Promise<DashboardMomentItem[]> {
