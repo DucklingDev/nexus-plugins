@@ -1,7 +1,7 @@
 {
   "id": "nexus-pomodoro",
   "name": "Nexus Pomodoro",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "minAppVersion": "1.6.0",
   "description": "A clean, cross-device Pomodoro focus timer with real-time countdown sync and focus statistics for Obsidian.",
   "author": "Nexus",

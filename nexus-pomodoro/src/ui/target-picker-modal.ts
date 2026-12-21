@@ -74,12 +74,34 @@ export class FocusTargetModal extends Modal {
 
     this.listEl = contentEl.createDiv({ cls: "np-modal-list" });
 
-    // Collect vault folders immediately
+    // Collect only visible note folders (matching the left File Explorer sidebar:
+    // exclude hidden system/plugin folders such as Attachments, Nexus, .obsidian, .trash,
+    // and any folder hidden by CSS in the File Explorer).
+    const hiddenRoots = new Set<string>(["Nexus", "Attachments"]);
+    document.querySelectorAll<HTMLElement>(".nav-folder-title[data-path]").forEach((el) => {
+      const p = el.getAttribute("data-path");
+      if (!p) return;
+      const folderRow = el.closest<HTMLElement>(".nav-folder");
+      const elHidden = window.getComputedStyle(el).display === "none";
+      const rowHidden = folderRow ? window.getComputedStyle(folderRow).display === "none" : false;
+      if (elHidden || rowHidden) {
+        hiddenRoots.add(p);
+      }
+    });
+
+    const isHiddenFolder = (p: string): boolean => {
+      if (p.startsWith(".") || p.startsWith(".obsidian") || p.startsWith(".trash")) return true;
+      for (const h of hiddenRoots) {
+        if (p === h || p.startsWith(`${h}/`)) return true;
+      }
+      return false;
+    };
+
     this.folders = this.app.vault
       .getAllLoadedFiles()
       .filter((f): f is TFolder => f instanceof TFolder && Boolean(f.path) && f.path !== "/")
       .map((f) => f.path)
-      .filter((p) => !p.startsWith(".obsidian") && !p.startsWith(".trash") && p !== "Nexus" && !p.startsWith("Nexus/"))
+      .filter((p) => !isHiddenFolder(p))
       .sort((a, b) => a.localeCompare(b));
 
     this.syncTabs();
