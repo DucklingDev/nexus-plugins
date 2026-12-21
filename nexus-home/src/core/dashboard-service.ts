@@ -1,0 +1,512 @@
+import {
+  type DashboardBookItem,
+  type DashboardBookmarkItem,
+  type DashboardData,
+  type DashboardGoalItem,
+  type DashboardMomentItem,
+  type DashboardPomodoroSummary,
+  type DashboardTaskItem,
+  extractDomain,
+  toLocalDateKey,
+  todayDateString
+} from "../models/dashboard";
+
+export interface NexusSDKLike {
+  auth?: { isAuthenticated?: () => boolean };
+  sync?: { getConnectionState?: () => string };
+  storage: {
+    get<T = unknown>(namespace: string, key: string): Promise<T | null>;
+    set<T = unknown>(namespace: string, key: string, value: T): Promise<void>;
+    list(namespace: string): Promise<Array<{ key: string; value: unknown }>>;
+  };
+  fileCache?: {
+    download(path: string): Promise<void>;
+  };
+  events?: {
+    on(event: string, listener: (payload: { namespace?: string; key?: string }) => void): () => void;
+  };
+}
+
+export interface DashboardHostAdapter {
+  readPluginJson(pluginId: string): Promise<Record<string, unknown> | null>;
+  loadRecentMoments(limit: number): Promise<DashboardMomentItem[]>;
+}
+
+const WATCHED_NAMESPACES = new Set(["nexus-todo", "nexus-pomodoro", "nexus-reader", "bookmarks"]);
+const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
+
+export class DashboardService {
+  private sdk: NexusSDKLike | null = null;
+  private unsubStorage: (() => void) | null = null;
+  private unsubSync: (() => void) | null = null;
+  private listeners = new Set<() => void>();
+
+  constructor(
+    private readonly host: DashboardHostAdapter,
+    private readonly getSdk: () => NexusSDKLike | null = () =>
+      typeof window !== "undefined"
+        ? ((window as unknown as { __NEXUS_SDK__?: NexusSDKLike }).__NEXUS_SDK__ ?? null)
+        : null,
+    private readonly nowFn: () => number = () => Date.now()
+  ) {}
+
+  subscribe(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  private emit(): void {
+    for (const cb of this.listeners) cb();
+  }
+
+  destroy(): void {
+    this.unsubStorage?.();
+    this.unsubStorage = null;
+    this.unsubSync?.();
+    this.unsubSync = null;
+    this.listeners.clear();
+  }
+
+  tryAttachSdk(): boolean {
+    const found = this.getSdk();
+    if (!found) return false;
+    if (found === this.sdk) return true;
+    this.unsubStorage?.();
+    this.unsubSync?.();
+    this.sdk = found;
+
+    if (found.events) {
+      this.unsubStorage = found.events.on("storage:changed", (payload) => {
+        if (!payload?.namespace || WATCHED_NAMESPACES.has(payload.namespace)) {
+          this.emit();
+        }
+      });
+      this.unsubSync = found.events.on("sync:complete", () => {
+        this.emit();
+      });
+    }
+    return true;
+  }
+
+  getSyncStatus(): "synced" | "connecting" | "local" {
+    if (!this.sdk) this.tryAttachSdk();
+    if (!this.sdk) return "local";
+    const conn = this.sdk.sync?.getConnectionState?.();
+    if (conn === "connected") return "synced";
+    if (conn === "connecting" || conn === "reconnecting") return "connecting";
+    return this.sdk.auth?.isAuthenticated?.() ? "synced" : "local";
+  }
+
+  async ensureFileDownloaded(path: string): Promise<void> {
+    if (!this.sdk) this.tryAttachSdk();
+    if (this.sdk?.fileCache?.download) {
+      await this.sdk.fileCache.download(path);
+    }
+  }
+
+  /**
+   * Lets the user check off a Today task directly on the Home Dashboard,
+   * writing straight to Nexus Todo's SDK storage so all devices stay in sync.
+   */
+  async completeTodoTask(taskId: string): Promise<boolean> {
+    if (!this.sdk) this.tryAttachSdk();
+    if (!this.sdk) return false;
+    const key = `task-${taskId}`;
+    const existing = (await this.sdk.storage.get<Record<string, unknown>>("nexus-todo", key)) ?? null;
+    if (!existing || existing.deletedAt !== null) return false;
+    const now = Math.max(this.nowFn(), (typeof existing.updatedAt === "number" ? existing.updatedAt : 0) + 1);
+    const updated = {
+      ...existing,
+      completed: true,
+      completedAt: now,
+      updatedAt: now
+    };
+    await this.sdk.storage.set("nexus-todo", key, updated);
+    this.emit();
+    return true;
+  }
+
+  private async listNamespace(ns: string): Promise<Array<{ key: string; value: unknown }>> {
+    if (!this.sdk) this.tryAttachSdk();
+    if (!this.sdk) return [];
+    try {
+      const items = await this.sdk.storage.list(ns);
+      return items.filter((e) => !e.key.includes(".conflict-"));
+    } catch {
+      return [];
+    }
+  }
+
+  async loadDashboard(): Promise<DashboardData> {
+    const nowMs = this.nowFn();
+    const todayStr = todayDateString(new Date(nowMs));
+
+    const [todoEntries, pomoEntries, readerEntries, bookmarkEntries, recentMoments] = await Promise.all([
+      this.listNamespace("nexus-todo"),
+      this.listNamespace("nexus-pomodoro"),
+      this.listNamespace("nexus-reader"),
+      this.listNamespace("bookmarks"),
+      this.host.loadRecentMoments(3).catch(() => [])
+    ]);
+
+    // --- 1. Pomodoro Aggregation (also computes focus minutes per goal) ---
+    const focusByGoal = new Map<string, number>();
+    const focusByTask = new Map<string, number>();
+    const pomodoro = await this.buildPomodoroSummary(pomoEntries, nowMs, focusByGoal, focusByTask);
+
+    // --- 2. Todo & Long-Term Goals Aggregation ---
+    const { todayTasks, totalPendingTasks, overdueCount, goals } = await this.buildTodoAndGoals(
+      todoEntries,
+      todayStr,
+      focusByGoal,
+      focusByTask
+    );
+
+    // --- 3. Reader Recent Books ---
+    const recentBooks = await this.buildRecentBooks(readerEntries);
+
+    // --- 4. Bookmarks ---
+    const bookmarks = await this.buildBookmarks(bookmarkEntries);
+
+    return {
+      syncStatus: this.getSyncStatus(),
+      todayTasks,
+      totalPendingTasks,
+      overdueCount,
+      goals,
+      pomodoro,
+      recentBooks,
+      bookmarks,
+      recentMoments
+    };
+  }
+
+  private async buildPomodoroSummary(
+    entries: Array<{ key: string; value: unknown }>,
+    nowMs: number,
+    focusByGoal: Map<string, number>,
+    focusByTask: Map<string, number>
+  ): Promise<DashboardPomodoroSummary> {
+    let rawTimer: Record<string, unknown> | null = null;
+    const rawSessions: Array<Record<string, unknown>> = [];
+
+    for (const e of entries) {
+      if (!e.value || typeof e.value !== "object") continue;
+      if (e.key === "timer-state") rawTimer = e.value as Record<string, unknown>;
+      else if (e.key.startsWith("sess-")) rawSessions.push(e.value as Record<string, unknown>);
+    }
+
+    if (!rawTimer && rawSessions.length === 0) {
+      const local = await this.host.readPluginJson("nexus-pomodoro");
+      if (local) {
+        if (local.timer && typeof local.timer === "object") rawTimer = local.timer as Record<string, unknown>;
+        if (local.sessions && typeof local.sessions === "object") {
+          for (const s of Object.values(local.sessions as Record<string, Record<string, unknown>>)) {
+            if (s) rawSessions.push(s);
+          }
+        }
+      }
+    }
+
+    const todayKey = toLocalDateKey(nowMs);
+    const byDay = new Map<string, { count: number; minutes: number }>();
+
+    for (const s of rawSessions) {
+      if (s.deletedAt !== null || typeof s.durationMinutes !== "number" || typeof s.completedAt !== "number") {
+        continue;
+      }
+      const dk = toLocalDateKey(s.completedAt);
+      const cur = byDay.get(dk) ?? { count: 0, minutes: 0 };
+      cur.count += 1;
+      cur.minutes += s.durationMinutes;
+      byDay.set(dk, cur);
+
+      const target = s.target as { type?: string; id?: string } | null | undefined;
+      if (target?.id) {
+        if (target.type === "goal") {
+          focusByGoal.set(target.id, (focusByGoal.get(target.id) ?? 0) + s.durationMinutes);
+        } else if (target.type === "todo") {
+          focusByTask.set(target.id, (focusByTask.get(target.id) ?? 0) + s.durationMinutes);
+        }
+      }
+    }
+
+    const today = byDay.get(todayKey) ?? { count: 0, minutes: 0 };
+
+    // Streak
+    let streakDays = 0;
+    const cursor = new Date(nowMs);
+    cursor.setHours(12, 0, 0, 0);
+    if (!byDay.has(toLocalDateKey(cursor.getTime()))) {
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    while (byDay.has(toLocalDateKey(cursor.getTime()))) {
+      streakDays++;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    // Last 7 days
+    let weekMinutes = 0;
+    const last7Days: Array<{ label: string; minutes: number; isToday: boolean }> = [];
+    for (let offset = 6; offset >= 0; offset--) {
+      const d = new Date(nowMs);
+      d.setHours(12, 0, 0, 0);
+      d.setDate(d.getDate() - offset);
+      const dk = toLocalDateKey(d.getTime());
+      const mins = byDay.get(dk)?.minutes ?? 0;
+      weekMinutes += mins;
+      last7Days.push({
+        label: offset === 0 ? "今" : WEEKDAYS[d.getDay()] ?? "",
+        minutes: mins,
+        isToday: offset === 0
+      });
+    }
+
+    const activeMode =
+      rawTimer?.mode === "countdown" || rawTimer?.mode === "stopwatch" ? rawTimer.mode : "pomodoro";
+    const activeStatus =
+      rawTimer?.status === "running" || rawTimer?.status === "paused" ? rawTimer.status : "idle";
+
+    return {
+      todayCount: today.count,
+      todayMinutes: today.minutes,
+      streakDays,
+      weekMinutes,
+      activeMode,
+      activeStatus,
+      activeEndAt: typeof rawTimer?.endAt === "number" ? rawTimer.endAt : null,
+      activeStartedAt: typeof rawTimer?.startedAt === "number" ? rawTimer.startedAt : null,
+      activeRemainingMs: typeof rawTimer?.remainingMs === "number" ? rawTimer.remainingMs : 0,
+      activeElapsedMs: typeof rawTimer?.elapsedMs === "number" ? rawTimer.elapsedMs : 0,
+      activeLabel: typeof rawTimer?.label === "string" ? rawTimer.label : "",
+      last7Days
+    };
+  }
+
+  private async buildTodoAndGoals(
+    entries: Array<{ key: string; value: unknown }>,
+    todayStr: string,
+    focusByGoal: Map<string, number>,
+    focusByTask: Map<string, number>
+  ): Promise<{
+    todayTasks: DashboardTaskItem[];
+    totalPendingTasks: number;
+    overdueCount: number;
+    goals: DashboardGoalItem[];
+  }> {
+    const lists = new Map<string, { name: string; color: string }>();
+    lists.set("inbox", { name: "收集箱", color: "#6366f1" });
+    const rawTasks: Array<Record<string, unknown>> = [];
+    const rawGoals: Array<Record<string, unknown>> = [];
+
+    for (const e of entries) {
+      if (!e.value || typeof e.value !== "object") continue;
+      const v = e.value as Record<string, unknown>;
+      if (e.key.startsWith("list-") && v.deletedAt === null && typeof v.id === "string" && typeof v.name === "string") {
+        lists.set(v.id, { name: v.name, color: typeof v.color === "string" ? v.color : "#6366f1" });
+      } else if (e.key.startsWith("task-")) {
+        rawTasks.push(v);
+      } else if (e.key.startsWith("goal-")) {
+        rawGoals.push(v);
+      }
+    }
+
+    if (rawTasks.length === 0 && rawGoals.length === 0) {
+      const local = await this.host.readPluginJson("nexus-todo");
+      if (local) {
+        for (const l of Object.values((local.lists as Record<string, Record<string, unknown>>) ?? {})) {
+          if (l && l.deletedAt === null && typeof l.id === "string" && typeof l.name === "string") {
+            lists.set(l.id, { name: l.name, color: typeof l.color === "string" ? l.color : "#6366f1" });
+          }
+        }
+        for (const t of Object.values((local.tasks as Record<string, Record<string, unknown>>) ?? {})) {
+          if (t) rawTasks.push(t);
+        }
+        for (const g of Object.values((local.goals as Record<string, Record<string, unknown>>) ?? {})) {
+          if (g) rawGoals.push(g);
+        }
+      }
+    }
+
+    const goalNameMap = new Map<string, string>();
+    const goalTaskStats = new Map<string, { total: number; done: number; taskFocusMin: number }>();
+
+    for (const g of rawGoals) {
+      if (g.deletedAt === null && typeof g.id === "string" && typeof g.title === "string") {
+        goalNameMap.set(g.id, g.title);
+      }
+    }
+
+    let totalPendingTasks = 0;
+    let overdueCount = 0;
+    const candidateTasks: DashboardTaskItem[] = [];
+
+    for (const t of rawTasks) {
+      if (t.deletedAt !== null || typeof t.id !== "string" || typeof t.title !== "string") continue;
+      const completed = t.completed === true;
+      const goalId = typeof t.goalId === "string" && t.goalId ? t.goalId : null;
+
+      if (goalId) {
+        const cur = goalTaskStats.get(goalId) ?? { total: 0, done: 0, taskFocusMin: 0 };
+        cur.total += 1;
+        if (completed) cur.done += 1;
+        cur.taskFocusMin += focusByTask.get(t.id) ?? 0;
+        goalTaskStats.set(goalId, cur);
+      }
+
+      if (completed) continue;
+      totalPendingTasks++;
+
+      const dueDate = typeof t.dueDate === "string" ? t.dueDate : null;
+      const isOverdue = Boolean(dueDate && dueDate < todayStr);
+      const isToday = Boolean(dueDate && dueDate === todayStr);
+      if (isOverdue) overdueCount++;
+
+      const listInfo = lists.get(typeof t.listId === "string" ? t.listId : "inbox") ?? {
+        name: "收集箱",
+        color: "#6366f1"
+      };
+
+      candidateTasks.push({
+        id: t.id,
+        title: t.title.trim(),
+        dueDate,
+        priority: typeof t.priority === "number" ? t.priority : 0,
+        listName: listInfo.name,
+        listColor: listInfo.color,
+        goalTitle: goalId ? goalNameMap.get(goalId) ?? null : null,
+        isOverdue,
+        isToday
+      });
+    }
+
+    // Show overdue + today tasks first; if fewer than 6, fill with upcoming/high-priority tasks
+    candidateTasks.sort((a, b) => {
+      if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+      if (a.isToday !== b.isToday) return a.isToday ? -1 : 1;
+      if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      if (a.dueDate && !b.dueDate) return -1;
+      if (!a.dueDate && b.dueDate) return 1;
+      return b.priority - a.priority;
+    });
+
+    const goals: DashboardGoalItem[] = [];
+    for (const g of rawGoals) {
+      if (g.deletedAt !== null || g.archived === true || typeof g.id !== "string" || typeof g.title !== "string") {
+        continue;
+      }
+      const stat = goalTaskStats.get(g.id);
+      const totalTasks = stat?.total ?? 0;
+      const completedTasks = stat?.done ?? 0;
+      const percent =
+        totalTasks > 0
+          ? Math.round((completedTasks / totalTasks) * 100)
+          : typeof g.manualProgress === "number"
+            ? Math.max(0, Math.min(100, Math.round(g.manualProgress)))
+            : 0;
+      const focusMinutes = (focusByGoal.get(g.id) ?? 0) + (stat?.taskFocusMin ?? 0);
+
+      goals.push({
+        id: g.id,
+        title: g.title.trim(),
+        color: typeof g.color === "string" ? g.color : "#10b981",
+        targetDate: typeof g.targetDate === "string" ? g.targetDate : null,
+        percent,
+        completedTasks,
+        totalTasks,
+        focusMinutes
+      });
+    }
+
+    return {
+      todayTasks: candidateTasks.slice(0, 7),
+      totalPendingTasks,
+      overdueCount,
+      goals: goals.slice(0, 5)
+    };
+  }
+
+  private async buildRecentBooks(entries: Array<{ key: string; value: unknown }>): Promise<DashboardBookItem[]> {
+    const progMap = new Map<string, Record<string, unknown>>();
+    const metaMap = new Map<string, Record<string, unknown>>();
+
+    for (const e of entries) {
+      if (!e.value || typeof e.value !== "object") continue;
+      const v = e.value as Record<string, unknown>;
+      if (e.key.startsWith("prog-") && typeof v.id === "string") progMap.set(v.id, v);
+      else if (e.key.startsWith("meta-") && typeof v.id === "string") metaMap.set(v.id, v);
+    }
+
+    if (progMap.size === 0 && metaMap.size === 0) {
+      const local = await this.host.readPluginJson("nexus-reader");
+      if (local) {
+        for (const p of Object.values((local.progress as Record<string, Record<string, unknown>>) ?? {})) {
+          if (p && typeof p.id === "string") progMap.set(p.id, p);
+        }
+        for (const m of Object.values((local.metas as Record<string, Record<string, unknown>>) ?? {})) {
+          if (m && typeof m.id === "string") metaMap.set(m.id, m);
+        }
+      }
+    }
+
+    const ids = new Set<string>([...progMap.keys(), ...metaMap.keys()]);
+    const books: DashboardBookItem[] = [];
+    for (const id of ids) {
+      const p = progMap.get(id);
+      const m = metaMap.get(id);
+      const path = (typeof p?.bookPath === "string" && p.bookPath) || (typeof m?.bookPath === "string" ? m.bookPath : "");
+      if (!path) continue;
+      const rawName = path.split("/").pop()?.replace(/\.(pdf|epub)$/i, "") ?? "未命名书籍";
+      const title =
+        (typeof m?.title === "string" && m.title.trim()) ||
+        (typeof p?.title === "string" && p.title.trim()) ||
+        rawName;
+      books.push({
+        id,
+        path,
+        title,
+        format: path.toLowerCase().endsWith(".pdf") ? "pdf" : "epub",
+        coverPath: typeof m?.coverPath === "string" ? m.coverPath : "",
+        percent: typeof p?.percent === "number" ? Math.max(0, Math.min(100, p.percent)) : 0,
+        lastReadAt: typeof p?.lastReadAt === "number" ? p.lastReadAt : 0
+      });
+    }
+
+    return books.sort((a, b) => b.lastReadAt - a.lastReadAt || a.title.localeCompare(b.title)).slice(0, 4);
+  }
+
+  private async buildBookmarks(entries: Array<{ key: string; value: unknown }>): Promise<DashboardBookmarkItem[]> {
+    const raw: Array<Record<string, unknown>> = [];
+    for (const e of entries) {
+      if (e.key.startsWith("bm-") && e.value && typeof e.value === "object") {
+        raw.push(e.value as Record<string, unknown>);
+      }
+    }
+
+    if (raw.length === 0) {
+      const local = await this.host.readPluginJson("nexus-bookmarks");
+      if (local?.bookmarks && typeof local.bookmarks === "object") {
+        for (const b of Object.values(local.bookmarks as Record<string, Record<string, unknown>>)) {
+          if (b) raw.push(b);
+        }
+      }
+    }
+
+    return raw
+      .filter((b) => b.deletedAt === null && typeof b.id === "string" && typeof b.url === "string")
+      .sort((a, b) => {
+        const aBar = a.folderId === "bookmarks-bar" ? 1 : 0;
+        const bBar = b.folderId === "bookmarks-bar" ? 1 : 0;
+        if (aBar !== bBar) return bBar - aBar;
+        return (typeof b.createdAt === "number" ? b.createdAt : 0) - (typeof a.createdAt === "number" ? a.createdAt : 0);
+      })
+      .slice(0, 8)
+      .map((b) => ({
+        id: String(b.id),
+        title: (typeof b.title === "string" && b.title.trim()) || extractDomain(String(b.url)),
+        url: String(b.url),
+        faviconUrl: typeof b.faviconUrl === "string" ? b.faviconUrl : "",
+        domain: extractDomain(String(b.url))
+      }));
+  }
+}

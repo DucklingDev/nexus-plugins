@@ -1,0 +1,185 @@
+import { Notice, Plugin, TFile } from "obsidian";
+import { DashboardService } from "./core/dashboard-service";
+import {
+  DEFAULT_HOME_SETTINGS,
+  type DashboardMomentItem,
+  type HomeSettings
+} from "./models/dashboard";
+import { NexusHomeView, VIEW_TYPE_NEXUS_HOME } from "./ui/home-view";
+import { NexusHomeSettingTab } from "./ui/settings-tab";
+
+export default class NexusHomePlugin extends Plugin {
+  settings: HomeSettings = { ...DEFAULT_HOME_SETTINGS };
+  service!: DashboardService;
+  private sdkPollTimer: number | null = null;
+
+  async onload(): Promise<void> {
+    const saved = (await this.loadData()) as Partial<HomeSettings> | null;
+    this.settings = { ...DEFAULT_HOME_SETTINGS, ...(saved ?? {}) };
+
+    this.service = new DashboardService({
+      readPluginJson: async (pluginId: string) => {
+        const path = `${this.app.vault.configDir}/plugins/${pluginId}/data.json`;
+        try {
+          if (await this.app.vault.adapter.exists(path)) {
+            return JSON.parse(await this.app.vault.adapter.read(path)) as Record<string, unknown>;
+          }
+        } catch {
+          // ignore
+        }
+        return null;
+      },
+      loadRecentMoments: async (limit: number) => this.loadRecentMomentsFromVault(limit)
+    });
+
+    this.service.tryAttachSdk();
+
+    this.registerDomEvent(window, "nexus-sdk-ready" as keyof WindowEventMap, () => {
+      this.service.tryAttachSdk();
+      this.refreshOpenViews();
+    });
+
+    let attempts = 0;
+    this.sdkPollTimer = window.setInterval(() => {
+      attempts++;
+      if (this.service.tryAttachSdk()) {
+        this.refreshOpenViews();
+        if (this.sdkPollTimer !== null) {
+          window.clearInterval(this.sdkPollTimer);
+          this.sdkPollTimer = null;
+        }
+      } else if (attempts >= 30 && this.sdkPollTimer !== null) {
+        window.clearInterval(this.sdkPollTimer);
+        this.sdkPollTimer = null;
+      }
+    }, 500);
+
+    this.registerView(
+      VIEW_TYPE_NEXUS_HOME,
+      (leaf) =>
+        new NexusHomeView(
+          leaf,
+          this.service,
+          () => this.settings,
+          (viewType) => this.openSiblingView(viewType)
+        )
+    );
+
+    this.addRibbonIcon("layout-dashboard", "打开 Nexus Home 首页看板", () => {
+      void this.activateView();
+    });
+
+    this.addCommand({
+      id: "open-nexus-home",
+      name: "打开首页总控看板",
+      callback: () => void this.activateView()
+    });
+
+    this.addSettingTab(new NexusHomeSettingTab(this.app, this));
+
+    this.app.workspace.onLayoutReady(() => {
+      if (this.settings.openOnStartup) {
+        void this.activateView();
+      }
+    });
+  }
+
+  onunload(): void {
+    if (this.sdkPollTimer !== null) {
+      window.clearInterval(this.sdkPollTimer);
+      this.sdkPollTimer = null;
+    }
+    this.service?.destroy();
+  }
+
+  async saveSettings(): Promise<void> {
+    await this.saveData(this.settings);
+    this.refreshOpenViews();
+  }
+
+  private refreshOpenViews(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_NEXUS_HOME)) {
+      const v = leaf.view;
+      if (v instanceof NexusHomeView) {
+        void v.refresh();
+      }
+    }
+  }
+
+  private async activateView(): Promise<void> {
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(VIEW_TYPE_NEXUS_HOME)[0];
+    const leaf = existing ?? workspace.getLeaf("tab");
+    if (!existing) {
+      await leaf.setViewState({ type: VIEW_TYPE_NEXUS_HOME, active: true });
+    }
+    await workspace.revealLeaf(leaf);
+  }
+
+  private async openSiblingView(viewType: string): Promise<void> {
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(viewType)[0];
+    if (existing) {
+      await workspace.revealLeaf(existing);
+      return;
+    }
+    try {
+      const leaf = workspace.getLeaf("tab");
+      await leaf.setViewState({ type: viewType, active: true });
+      await workspace.revealLeaf(leaf);
+    } catch {
+      new Notice("请确认对应的 Nexus 插件已开启");
+    }
+  }
+
+  private async loadRecentMomentsFromVault(limit: number): Promise<DashboardMomentItem[]> {
+    const prefix = `${this.settings.inboxMomentsFolder.replace(/^\/+|\/+$/g, "")}/`;
+    const files = this.app.vault
+      .getMarkdownFiles()
+      .filter((f) => f.path.startsWith(prefix))
+      .sort((a, b) => b.name.localeCompare(a.name) || b.stat.mtime - a.stat.mtime)
+      .slice(0, limit * 2);
+
+    const out: DashboardMomentItem[] = [];
+    for (const file of files) {
+      if (out.length >= limit) break;
+      const item = await this.parseMomentFile(file);
+      if (item) out.push(item);
+    }
+    return out.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+  }
+
+  private async parseMomentFile(file: TFile): Promise<DashboardMomentItem | null> {
+    try {
+      const raw = await this.app.vault.cachedRead(file);
+      const fmMatch = raw.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+      const fmText = fmMatch?.[1] ?? "";
+      const body = (fmMatch?.[2] ?? raw).trim();
+
+      const createdMatch = fmText.match(/^created_at:\s*"?([^"\n]+)"?/m);
+      const createdAt = createdMatch ? Date.parse(createdMatch[1]!) || file.stat.mtime : file.stat.mtime;
+      const locMatch = fmText.match(/^location_name:\s*"?([^"\n]+)"?/m);
+      const locationName = locMatch?.[1]?.trim() ?? "";
+
+      const mediaPaths: string[] = [];
+      const mediaSection = fmText.match(/^media:\s*\n((?:\s*-\s*.+\n?)+)/m);
+      if (mediaSection?.[1]) {
+        for (const line of mediaSection[1].split("\n")) {
+          const m = line.match(/^\s*-\s*"?([^"\n]+)"?/);
+          if (m?.[1]?.trim()) mediaPaths.push(m[1].trim());
+        }
+      }
+
+      return {
+        path: file.path,
+        text: body.replace(/\s+/g, " ").slice(0, 120),
+        createdAt,
+        locationName,
+        firstImagePath: mediaPaths[0] ?? "",
+        imageCount: mediaPaths.length
+      };
+    } catch {
+      return null;
+    }
+  }
+}
