@@ -1112,8 +1112,9 @@
   font-size: 22px;
 }
 
-/* Mobile bottom navbar: replace Search button with Home button */
-.mobile-navbar .nh-hidden-mobile-search {
+/* Mobile bottom navbar: replace Search button with Home button & optionally hide (+) */
+.mobile-navbar .nh-hidden-mobile-search,
+.mobile-navbar .nh-hidden-mobile-new-tab {
   display: none !important;
 }
 

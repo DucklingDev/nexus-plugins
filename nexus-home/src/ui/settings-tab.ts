@@ -33,6 +33,17 @@ export class NexusHomeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("隐藏手机端底部导航栏的新建（+）按钮")
+      .setDesc("开启后，隐藏手机端底部悬浮横条中的「+」号新建按钮，让底栏更精简")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.hideMobileNewTabButton).onChange(async (v) => {
+          this.plugin.settings.hideMobileNewTabButton = v;
+          await this.plugin.saveSettings();
+          this.plugin.syncMobileNavbarHomeButton();
+        })
+      );
+
+    new Setting(containerEl)
       .setName("顶部问候称呼（可选）")
       .setDesc("例如填写你的昵称，顶部将显示「晚上好，昵称」")
       .addText((text) =>

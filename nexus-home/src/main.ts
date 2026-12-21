@@ -113,7 +113,10 @@ export default class NexusHomePlugin extends Plugin {
   }
 
   syncMobileNavbarHomeButton(): void {
-    if (!Platform.isMobile || !this.settings.replaceMobileSearchButton) {
+    const wantReplaceSearch = Platform.isMobile && this.settings.replaceMobileSearchButton;
+    const wantHideNewTab = Platform.isMobile && this.settings.hideMobileNewTabButton;
+
+    if (!wantReplaceSearch && !wantHideNewTab) {
       this.restoreMobileNavbarSearchButton();
       return;
     }
@@ -124,42 +127,79 @@ export default class NexusHomePlugin extends Plugin {
       return;
     }
 
-    const searchBtn = this.findMobileSearchButton(navbar);
-    if (!searchBtn) {
-      this.observeNavbarTarget(navbar);
-      return;
+    // 1. Replace Search button with Home button
+    if (wantReplaceSearch) {
+      const searchBtn = this.findMobileSearchButton(navbar);
+      if (searchBtn) {
+        const alreadyPatched =
+          this.injectedHomeBtn &&
+          this.injectedHomeBtn.isConnected &&
+          this.patchedSearchBtn === searchBtn &&
+          searchBtn.classList.contains("nh-hidden-mobile-search");
+
+        if (!alreadyPatched) {
+          navbar.querySelectorAll(".nh-mobile-home-btn").forEach((el) => el.remove());
+          searchBtn.classList.add("nh-hidden-mobile-search");
+
+          const homeBtn = document.createElement("div");
+          homeBtn.className = "mobile-navbar-action clickable-icon nh-mobile-home-btn";
+          homeBtn.setAttribute("aria-label", "首页");
+          setIcon(homeBtn, "home");
+          homeBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void this.activateView();
+          });
+
+          searchBtn.insertAdjacentElement("beforebegin", homeBtn);
+          this.patchedSearchBtn = searchBtn;
+          this.injectedHomeBtn = homeBtn;
+        }
+        this.updateMobileHomeButtonActive();
+      }
+    } else {
+      navbar.querySelectorAll(".nh-mobile-home-btn").forEach((el) => el.remove());
+      navbar
+        .querySelectorAll(".nh-hidden-mobile-search")
+        .forEach((el) => el.classList.remove("nh-hidden-mobile-search"));
+      this.patchedSearchBtn = null;
+      this.injectedHomeBtn = null;
     }
 
-    if (
-      this.injectedHomeBtn &&
-      this.injectedHomeBtn.isConnected &&
-      this.patchedSearchBtn === searchBtn &&
-      searchBtn.classList.contains("nh-hidden-mobile-search")
-    ) {
-      this.updateMobileHomeButtonActive();
-      return;
+    // 2. Hide New Tab (+) button
+    if (wantHideNewTab) {
+      const newTabBtn = this.findMobileNewTabButton(navbar);
+      if (newTabBtn && !newTabBtn.classList.contains("nh-hidden-mobile-new-tab")) {
+        newTabBtn.classList.add("nh-hidden-mobile-new-tab");
+      }
+    } else {
+      navbar
+        .querySelectorAll(".nh-hidden-mobile-new-tab")
+        .forEach((el) => el.classList.remove("nh-hidden-mobile-new-tab"));
     }
 
-    // Remove any stale injected home buttons first
-    navbar.querySelectorAll(".nh-mobile-home-btn").forEach((el) => el.remove());
-
-    searchBtn.classList.add("nh-hidden-mobile-search");
-
-    const homeBtn = document.createElement("div");
-    homeBtn.className = "mobile-navbar-action clickable-icon nh-mobile-home-btn";
-    homeBtn.setAttribute("aria-label", "首页");
-    setIcon(homeBtn, "home");
-    homeBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      void this.activateView();
-    });
-
-    searchBtn.insertAdjacentElement("beforebegin", homeBtn);
-    this.patchedSearchBtn = searchBtn;
-    this.injectedHomeBtn = homeBtn;
-    this.updateMobileHomeButtonActive();
     this.observeNavbarTarget(navbar);
+  }
+
+  private findMobileNewTabButton(navbar: HTMLElement): HTMLElement | null {
+    const direct = navbar.querySelector<HTMLElement>(".mobile-navbar-action-new-tab");
+    if (direct) return direct;
+
+    const actions = navbar.querySelectorAll<HTMLElement>(
+      ".mobile-navbar-action:not(.nh-mobile-home-btn)"
+    );
+    for (const el of Array.from(actions)) {
+      const svg = el.querySelector("svg");
+      const svgClass = svg?.getAttribute("class") ?? "";
+      if (/\blucide-plus\b/i.test(svgClass)) {
+        return el;
+      }
+      const label = `${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""}`;
+      if (/new tab|new note|新建|新标签/i.test(label)) {
+        return el;
+      }
+    }
+    return null;
   }
 
   private findMobileSearchButton(navbar: HTMLElement): HTMLElement | null {
@@ -212,6 +252,9 @@ export default class NexusHomePlugin extends Plugin {
     document
       .querySelectorAll(".nh-hidden-mobile-search")
       .forEach((el) => el.classList.remove("nh-hidden-mobile-search"));
+    document
+      .querySelectorAll(".nh-hidden-mobile-new-tab")
+      .forEach((el) => el.classList.remove("nh-hidden-mobile-new-tab"));
     this.patchedSearchBtn = null;
     this.injectedHomeBtn = null;
   }
