@@ -40,24 +40,26 @@
 }
 
 .np-container {
-  max-width: 1180px;
+  max-width: 1400px;
+  width: 100%;
+  min-height: 100%;
   margin: 0 auto;
-  padding: 22px 28px 44px;
+  padding: 20px 26px 24px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .np-workspace {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 380px minmax(0, 1fr);
-  gap: 22px;
-  align-items: start;
+  grid-template-columns: 390px minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
 }
 
 .np-col-timer {
-  position: sticky;
-  top: 16px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -77,6 +79,23 @@
   gap: 14px;
 }
 
+.np-details-grid {
+  flex: 1;
+  min-height: 220px;
+}
+
+.np-details-grid > .np-section-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.np-details-grid .np-breakdown-list,
+.np-details-grid .np-log-list {
+  flex: 1;
+  overflow-y: auto;
+}
+
 @media (max-width: 1020px) {
   .np-charts-grid,
   .np-details-grid {
@@ -87,14 +106,15 @@
 @media (max-width: 820px) {
   .np-container {
     max-width: 600px;
+    min-height: auto;
     padding: 16px 16px 44px;
   }
   .np-workspace {
     grid-template-columns: 1fr;
     gap: 18px;
   }
-  .np-col-timer {
-    position: static;
+  .np-details-grid {
+    min-height: auto;
   }
 }
 
@@ -212,14 +232,16 @@
 /* --- Timer Card & Ring --- */
 .np-timer-card {
   --np-accent: #ef4444;
+  flex: 1;
   border-radius: 20px;
-  padding: 26px 20px 24px;
+  padding: 28px 22px 26px;
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
+  justify-content: center;
+  gap: 22px;
 }
 
 .np-timer-card.is-shortBreak {
@@ -232,8 +254,8 @@
 
 .np-ring-wrap {
   position: relative;
-  width: 244px;
-  height: 244px;
+  width: 268px;
+  height: 268px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -683,12 +705,12 @@
   grid-template-columns: repeat(7, 1fr);
   gap: 8px;
   align-items: end;
-  height: 112px;
+  height: 144px;
 }
 
 .np-chart-wrap.is-dense {
   gap: 3px;
-  height: 96px;
+  height: 124px;
 }
 
 .np-chart-wrap.is-dense .np-bar-track {
@@ -710,7 +732,7 @@
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
   align-items: end;
-  height: 96px;
+  height: 144px;
 }
 
 .np-rhythm-col {

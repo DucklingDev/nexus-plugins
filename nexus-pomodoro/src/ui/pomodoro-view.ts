@@ -302,7 +302,12 @@ export class NexusPomodoroView extends ItemView {
       const iconSpan = this.primaryBtnEl.createSpan({ cls: "np-primary-btn-icon" });
       setIcon(iconSpan, t.status === "running" ? "pause" : "play");
       this.primaryBtnEl.createSpan({
-        text: t.status === "running" ? "暂停" : t.status === "paused" ? "继续" : "开始专注"
+        text:
+          t.status === "running"
+            ? "暂停"
+            : t.status === "paused"
+              ? "继续"
+              : `开始${modeTitle(t.mode)}`
       });
       this.primaryBtnEl.toggleClass("is-running", t.status === "running");
     }
