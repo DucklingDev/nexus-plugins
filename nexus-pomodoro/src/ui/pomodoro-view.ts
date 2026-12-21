@@ -1,36 +1,58 @@
 import { ItemView, Platform, type WorkspaceLeaf, setIcon } from "obsidian";
 import type { PomodoroService } from "../core/pomodoro-service";
 import {
+  type FocusTargetType,
   type PomodoroMode,
+  type StatsRange,
   formatCountdown,
   formatMinutesLabel,
+  formatShortDate,
   formatTimeHm,
   modeTitle
 } from "../models/pomodoro";
+import { FocusTargetModal } from "./target-picker-modal";
 
 export const VIEW_TYPE_NEXUS_POMODORO = "nexus-pomodoro-view";
 
 const RING_RADIUS = 112;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
+function iconForTarget(type?: FocusTargetType): string {
+  if (type === "folder") return "folder";
+  if (type === "todo") return "check-square";
+  return "target";
+}
+
+function tagLabelForTarget(type?: FocusTargetType): string {
+  if (type === "folder") return "文件夹";
+  if (type === "todo") return "Todo";
+  return "自由";
+}
+
 export class NexusPomodoroView extends ItemView {
   private unsubData: (() => void) | null = null;
   private unsubStatus: (() => void) | null = null;
   private tickTimer: number | null = null;
-  private labelDebounce: number | null = null;
+  private statsRange: StatsRange = "today";
 
-  // Live DOM handles so 1s ticks update only the countdown & ring stroke without re-rendering DOM
+  // Live DOM handles
   private syncPillEl: HTMLSpanElement | null = null;
   private modeBtns = new Map<PomodoroMode, HTMLButtonElement>();
+  private rangeBtns = new Map<StatsRange, HTMLButtonElement>();
   private ringProgressEl: SVGCircleElement | null = null;
   private timeTextEl: HTMLDivElement | null = null;
   private phaseHintEl: HTMLDivElement | null = null;
   private cycleDotsEl: HTMLDivElement | null = null;
-  private labelInputEl: HTMLInputElement | null = null;
+  private targetPillWrapEl: HTMLDivElement | null = null;
   private primaryBtnEl: HTMLButtonElement | null = null;
   private soundBtnEl: HTMLButtonElement | null = null;
   private statsWrapEl: HTMLDivElement | null = null;
+  private breakdownWrapEl: HTMLDivElement | null = null;
+  private trendTitleEl: HTMLDivElement | null = null;
   private chartWrapEl: HTMLDivElement | null = null;
+  private rhythmPeakEl: HTMLSpanElement | null = null;
+  private rhythmWrapEl: HTMLDivElement | null = null;
+  private logTitleEl: HTMLDivElement | null = null;
   private logWrapEl: HTMLDivElement | null = null;
   private timerCardEl: HTMLDivElement | null = null;
 
@@ -79,13 +101,15 @@ export class NexusPomodoroView extends ItemView {
       window.clearInterval(this.tickTimer);
       this.tickTimer = null;
     }
-    if (this.labelDebounce !== null) {
-      window.clearTimeout(this.labelDebounce);
-      this.labelDebounce = null;
-    }
     this.unsubData?.();
     this.unsubStatus?.();
     this.contentEl.empty();
+  }
+
+  private openTargetPicker(): void {
+    new FocusTargetModal(this.app, this.service, this.service.timer.target ?? null, (target) => {
+      void this.service.setTarget(target);
+    }).open();
   }
 
   private buildShell(): void {
@@ -162,23 +186,8 @@ export class NexusPomodoroView extends ItemView {
     this.phaseHintEl = center.createDiv({ cls: "np-phase-hint", text: "准备专注" });
     this.cycleDotsEl = center.createDiv({ cls: "np-cycle-dots" });
 
-    // Optional Focus Label Input
-    const labelWrap = card.createDiv({ cls: "np-label-wrap" });
-    const tagIcon = labelWrap.createSpan({ cls: "np-label-icon" });
-    setIcon(tagIcon, "target");
-    this.labelInputEl = labelWrap.createEl("input", {
-      type: "text",
-      cls: "np-label-input",
-      placeholder: "本次专注目标（可选）…"
-    });
-    this.labelInputEl.addEventListener("input", () => {
-      const val = this.labelInputEl?.value ?? "";
-      if (this.labelDebounce !== null) window.clearTimeout(this.labelDebounce);
-      this.labelDebounce = window.setTimeout(() => {
-        this.labelDebounce = null;
-        void this.service.setLabel(val);
-      }, 350);
-    });
+    // Focus Target Selector Pill (Folder / Todo Task / Custom)
+    this.targetPillWrapEl = card.createDiv({ cls: "np-target-bar" });
 
     // Primary Controls Row
     const controls = card.createDiv({ cls: "np-controls" });
@@ -209,17 +218,56 @@ export class NexusPomodoroView extends ItemView {
       void this.service.skipPhase();
     });
 
-    // Stats Overview Strip
+    // --- Detailed Statistics Section ---
+    const statsHeader = container.createDiv({ cls: "np-stats-header" });
+    statsHeader.createDiv({ cls: "np-stats-heading", text: "数据统计" });
+    const rangeBar = statsHeader.createDiv({ cls: "np-range-bar" });
+    const ranges: Array<{ id: StatsRange; label: string }> = [
+      { id: "today", label: "今日" },
+      { id: "week", label: "近7天" },
+      { id: "month", label: "近30天" },
+      { id: "all", label: "全部" }
+    ];
+    this.rangeBtns.clear();
+    for (const r of ranges) {
+      const btn = rangeBar.createEl("button", {
+        cls: `np-range-btn${this.statsRange === r.id ? " is-active" : ""}`,
+        attr: { type: "button" },
+        text: r.label
+      });
+      btn.addEventListener("click", () => {
+        this.statsRange = r.id;
+        for (const [id, b] of this.rangeBtns.entries()) {
+          b.toggleClass("is-active", id === r.id);
+        }
+        this.renderStatsAndLog();
+      });
+      this.rangeBtns.set(r.id, btn);
+    }
+
+    // 1. KPI Summary Strip
     this.statsWrapEl = container.createDiv({ cls: "np-stats-grid" });
 
-    // 7-Day Focus Bar Chart Card
+    // 2. Focus Distribution by Folder / Todo / Custom Target
+    const breakdownCard = container.createDiv({ cls: "np-section-card" });
+    breakdownCard.createDiv({ cls: "np-section-title", text: "专注分布（文件夹 / Todo / 主题）" });
+    this.breakdownWrapEl = breakdownCard.createDiv({ cls: "np-breakdown-list" });
+
+    // 3. Trend Bar Chart Card
     const chartCard = container.createDiv({ cls: "np-section-card" });
-    chartCard.createDiv({ cls: "np-section-title", text: "近 7 天专注趋势" });
+    this.trendTitleEl = chartCard.createDiv({ cls: "np-section-title", text: "近 7 天专注趋势" });
     this.chartWrapEl = chartCard.createDiv({ cls: "np-chart-wrap" });
 
-    // Today's Focus Sessions Log Card
+    // 4. Time-of-Day Rhythm Card
+    const rhythmCard = container.createDiv({ cls: "np-section-card" });
+    const rhythmHead = rhythmCard.createDiv({ cls: "np-section-head" });
+    rhythmHead.createDiv({ cls: "np-section-title", text: "专注时段分布" });
+    this.rhythmPeakEl = rhythmHead.createSpan({ cls: "np-section-badge" });
+    this.rhythmWrapEl = rhythmCard.createDiv({ cls: "np-rhythm-grid" });
+
+    // 5. Filtered Session Log Card
     const logCard = container.createDiv({ cls: "np-section-card" });
-    logCard.createDiv({ cls: "np-section-title", text: "今日专注记录" });
+    this.logTitleEl = logCard.createDiv({ cls: "np-section-title", text: "专注明细" });
     this.logWrapEl = logCard.createDiv({ cls: "np-log-list" });
   }
 
@@ -252,10 +300,8 @@ export class NexusPomodoroView extends ItemView {
       this.primaryBtnEl.toggleClass("is-running", t.status === "running");
     }
 
-    // Focus label input (only overwrite if not actively focused)
-    if (this.labelInputEl && document.activeElement !== this.labelInputEl) {
-      this.labelInputEl.value = t.label;
-    }
+    // Focus Target Pill
+    this.renderTargetPill();
 
     // Cycle dots
     if (this.cycleDotsEl) {
@@ -270,6 +316,49 @@ export class NexusPomodoroView extends ItemView {
 
     this.syncClockDisplay();
     this.renderStatsAndLog();
+  }
+
+  private renderTargetPill(): void {
+    const wrap = this.targetPillWrapEl;
+    if (!wrap) return;
+    wrap.empty();
+
+    const target = this.service.timer.target ?? null;
+    const label = target?.name || this.service.timer.label;
+    const hasTarget = Boolean(label);
+
+    const pickBtn = wrap.createEl("button", {
+      cls: `np-target-btn${hasTarget ? " has-target" : ""}`,
+      attr: { type: "button", title: "点击选择文件夹、Todo 任务或自定义专注目标" }
+    });
+
+    const ic = pickBtn.createSpan({ cls: `np-target-ic is-${target?.type ?? "custom"}` });
+    setIcon(ic, iconForTarget(target?.type));
+
+    if (target && target.type !== "custom") {
+      pickBtn.createSpan({ cls: `np-target-type-chip is-${target.type}`, text: tagLabelForTarget(target.type) });
+    }
+
+    pickBtn.createSpan({
+      cls: "np-target-text",
+      text: hasTarget ? label : "选择文件夹 / Todo 任务进行专注…"
+    });
+
+    const chevron = pickBtn.createSpan({ cls: "np-target-chevron" });
+    setIcon(chevron, "chevron-right");
+
+    pickBtn.addEventListener("click", () => this.openTargetPicker());
+
+    if (hasTarget) {
+      const clearBtn = wrap.createEl("button", {
+        cls: "np-target-clear",
+        attr: { type: "button", title: "清除当前专注目标" }
+      });
+      setIcon(clearBtn, "x");
+      clearBtn.addEventListener("click", () => {
+        void this.service.setTarget(null);
+      });
+    }
   }
 
   private syncStatusPill(): void {
@@ -306,70 +395,151 @@ export class NexusPomodoroView extends ItemView {
   }
 
   private renderStatsAndLog(): void {
-    const stats = this.service.getStats();
+    const stats = this.service.getDetailedStats(this.statsRange);
 
-    // 1. Summary strip
+    // 1. Summary KPIs
     if (this.statsWrapEl) {
       this.statsWrapEl.empty();
+      const rangeLabel =
+        this.statsRange === "today"
+          ? "今日番茄"
+          : this.statsRange === "week"
+            ? "7天番茄"
+            : this.statsRange === "month"
+              ? "30天番茄"
+              : "累计番茄";
       const items = [
-        { label: "今日番茄", value: `${stats.todayCount}` },
-        { label: "今日专注", value: formatMinutesLabel(stats.todayMinutes) },
-        { label: "连续天数", value: `${stats.streakDays} 天` },
-        { label: "累计番茄", value: `${stats.totalCount}` }
+        { label: rangeLabel, value: `${stats.rangeCount}`, sub: `活跃 ${stats.activeDays} 天` },
+        { label: "专注时长", value: formatMinutesLabel(stats.rangeMinutes), sub: `累计 ${formatMinutesLabel(stats.totalMinutes)}` },
+        { label: "日均专注", value: formatMinutesLabel(stats.avgDailyMinutes), sub: this.statsRange === "today" ? "按今日统计" : "平均每日" },
+        { label: "连续专注", value: `${stats.streakDays} 天`, sub: `最长 ${stats.bestStreakDays} 天` }
       ];
       for (const it of items) {
         const card = this.statsWrapEl.createDiv({ cls: "np-stat-card" });
         card.createDiv({ cls: "np-stat-val", text: it.value });
         card.createDiv({ cls: "np-stat-label", text: it.label });
+        card.createDiv({ cls: "np-stat-sub", text: it.sub });
       }
     }
 
-    // 2. 7-Day Bar Chart
+    // 2. Focus Distribution by Target
+    if (this.breakdownWrapEl) {
+      this.breakdownWrapEl.empty();
+      if (stats.targetBreakdown.length === 0) {
+        this.breakdownWrapEl.createDiv({
+          cls: "np-log-empty",
+          text: "当前时间范围暂无专注记录"
+        });
+      } else {
+        for (const item of stats.targetBreakdown) {
+          const row = this.breakdownWrapEl.createDiv({ cls: "np-bd-row" });
+          const head = row.createDiv({ cls: "np-bd-head" });
+          const left = head.createDiv({ cls: "np-bd-left" });
+          const ic = left.createSpan({ cls: `np-bd-ic is-${item.type}` });
+          setIcon(ic, iconForTarget(item.type));
+          left.createSpan({ cls: "np-bd-name", text: item.name });
+
+          head.createSpan({
+            cls: "np-bd-meta",
+            text: `${formatMinutesLabel(item.minutes)} · ${item.count}个 · ${item.percent}%`
+          });
+
+          const track = row.createDiv({ cls: "np-bd-track" });
+          const fill = track.createDiv({ cls: `np-bd-fill is-${item.type}` });
+          fill.style.width = `${Math.max(4, item.percent)}%`;
+        }
+      }
+    }
+
+    // 3. Trend Chart
+    if (this.trendTitleEl) {
+      this.trendTitleEl.setText(stats.trendTitle);
+    }
     if (this.chartWrapEl) {
       this.chartWrapEl.empty();
-      const maxMin = Math.max(25, ...stats.last7Days.map((d) => d.minutes));
-      for (const day of stats.last7Days) {
-        const col = this.chartWrapEl.createDiv({ cls: "np-bar-col" });
-        col.createDiv({
-          cls: "np-bar-val",
-          text: day.minutes > 0 ? `${day.minutes}m` : ""
+      const isDense = stats.trendBars.length > 10;
+      this.chartWrapEl.toggleClass("is-dense", isDense);
+      this.chartWrapEl.style.gridTemplateColumns = `repeat(${stats.trendBars.length}, minmax(0, 1fr))`;
+
+      const maxMin = Math.max(25, ...stats.trendBars.map((d) => d.minutes));
+      for (const bar of stats.trendBars) {
+        const col = this.chartWrapEl.createDiv({
+          cls: "np-bar-col",
+          attr: { title: `${bar.key} · ${bar.minutes} 分钟 (${bar.count} 个番茄)` }
         });
+        if (!isDense) {
+          col.createDiv({
+            cls: "np-bar-val",
+            text: bar.minutes > 0 ? `${bar.minutes}m` : ""
+          });
+        }
         const track = col.createDiv({ cls: "np-bar-track" });
         const fill = track.createDiv({
-          cls: `np-bar-fill${day.label === "今天" ? " is-today" : ""}`
+          cls: `np-bar-fill${bar.isCurrent ? " is-today" : ""}`
         });
-        const pct = day.minutes > 0 ? Math.max(8, Math.round((day.minutes / maxMin) * 100)) : 0;
+        const pct = bar.minutes > 0 ? Math.max(8, Math.round((bar.minutes / maxMin) * 100)) : 0;
         fill.style.height = `${pct}%`;
         col.createDiv({
-          cls: `np-bar-label${day.label === "今天" ? " is-today" : ""}`,
-          text: day.label
+          cls: `np-bar-label${bar.isCurrent ? " is-today" : ""}`,
+          text: bar.label
         });
       }
     }
 
-    // 3. Today's Session Log
+    // 4. Time-of-Day Rhythm
+    if (this.rhythmPeakEl) {
+      this.rhythmPeakEl.setText(stats.peakSlotLabel === "—" ? "暂无高峰时段" : `高效时段：${stats.peakSlotLabel}`);
+    }
+    if (this.rhythmWrapEl) {
+      this.rhythmWrapEl.empty();
+      const maxSlotMin = Math.max(25, ...stats.timeSlots.map((s) => s.minutes));
+      for (const slot of stats.timeSlots) {
+        const col = this.rhythmWrapEl.createDiv({
+          cls: "np-rhythm-col",
+          attr: { title: `${slot.label} (${slot.rangeText}): ${slot.minutes} 分钟 / ${slot.count} 个` }
+        });
+        col.createDiv({
+          cls: "np-bar-val",
+          text: slot.minutes > 0 ? `${slot.minutes}m` : ""
+        });
+        const track = col.createDiv({ cls: "np-rhythm-track" });
+        const fill = track.createDiv({ cls: "np-rhythm-fill" });
+        const pct = slot.minutes > 0 ? Math.max(10, Math.round((slot.minutes / maxSlotMin) * 100)) : 0;
+        fill.style.height = `${pct}%`;
+        col.createDiv({ cls: "np-bar-label", text: slot.label });
+      }
+    }
+
+    // 5. Filtered Session Log
+    if (this.logTitleEl) {
+      this.logTitleEl.setText(`专注明细 (${stats.filteredSessions.length})`);
+    }
     if (this.logWrapEl) {
       this.logWrapEl.empty();
-      const todayList = this.service.listTodaySessions();
-      if (todayList.length === 0) {
+      const list = stats.filteredSessions.slice(0, 40);
+      if (list.length === 0) {
         this.logWrapEl.createDiv({
           cls: "np-log-empty",
-          text: "今天还没有完成番茄钟，点击上方按钮开始第一次专注吧"
+          text: "暂无专注记录，点击上方按钮开始专注吧"
         });
         return;
       }
 
-      for (const sess of todayList) {
+      for (const sess of list) {
         const row = this.logWrapEl.createDiv({ cls: "np-log-row" });
-        row.createSpan({ cls: "np-log-dot" });
+        const tType = sess.target?.type ?? "custom";
+        const ic = row.createSpan({ cls: `np-log-ic is-${tType}` });
+        setIcon(ic, iconForTarget(tType));
+
         const info = row.createDiv({ cls: "np-log-info" });
         info.createDiv({
           cls: "np-log-title",
-          text: sess.label || "专注番茄"
+          text: sess.target?.name || sess.label || "自由专注"
         });
+        const datePrefix = this.statsRange === "today" ? "" : `${formatShortDate(sess.completedAt)} `;
         info.createDiv({
           cls: "np-log-meta",
-          text: `${formatTimeHm(sess.startedAt)} - ${formatTimeHm(sess.completedAt)} · ${sess.durationMinutes} 分钟`
+          text: `${datePrefix}${formatTimeHm(sess.startedAt)} - ${formatTimeHm(sess.completedAt)} · ${sess.durationMinutes} 分钟`
         });
 
         const delBtn = row.createEl("button", {

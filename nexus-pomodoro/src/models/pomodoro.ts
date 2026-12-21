@@ -1,8 +1,28 @@
 export const POMODORO_NAMESPACE = "nexus-pomodoro";
-export const POMODORO_SCHEMA_VERSION = 1;
+export const TODO_NAMESPACE = "nexus-todo";
+export const POMODORO_SCHEMA_VERSION = 2;
 
 export type PomodoroMode = "focus" | "shortBreak" | "longBreak";
 export type TimerStatus = "idle" | "running" | "paused";
+export type FocusTargetType = "custom" | "folder" | "todo";
+export type StatsRange = "today" | "week" | "month" | "all";
+
+export interface FocusTarget {
+  type: FocusTargetType;
+  /** Folder path, Todo task ID, or custom text */
+  id: string;
+  /** Display label */
+  name: string;
+}
+
+export interface TodoTaskOption {
+  id: string;
+  title: string;
+  listName: string;
+  listColor: string;
+  dueDate: string | null;
+  priority: number;
+}
 
 export interface PomodoroSettings {
   focusMinutes: number;
@@ -29,17 +49,12 @@ export const DEFAULT_POMODORO_SETTINGS: PomodoroSettings = {
 export interface ActiveTimerState {
   mode: PomodoroMode;
   status: TimerStatus;
-  /** Total duration of current phase in milliseconds */
   durationMs: number;
-  /** Remaining duration in milliseconds when idle or paused */
   remainingMs: number;
-  /** Epoch ms when the running phase started */
   startedAt: number | null;
-  /** Epoch ms when the running phase is scheduled to end */
   endAt: number | null;
-  /** Optional focus task label */
   label: string;
-  /** Completed focus count inside current long-break cycle (0..longBreakInterval-1) */
+  target?: FocusTarget | null;
   cycleCount: number;
   updatedAt: number;
 }
@@ -48,6 +63,7 @@ export interface FocusSession {
   id: string;
   mode: "focus";
   label: string;
+  target?: FocusTarget | null;
   durationMinutes: number;
   startedAt: number;
   completedAt: number;
@@ -62,20 +78,48 @@ export interface PomodoroSnapshot {
   sessions: Record<string, FocusSession>;
 }
 
-export interface DailyFocusStat {
-  dateKey: string; // YYYY-MM-DD
-  label: string; // e.g. 周一 / 今天
+export interface TrendBarItem {
+  key: string;
+  label: string;
+  count: number;
+  minutes: number;
+  isCurrent: boolean;
+}
+
+export interface TargetBreakdownItem {
+  key: string;
+  type: FocusTargetType;
+  name: string;
+  count: number;
+  minutes: number;
+  percent: number;
+}
+
+export interface TimeSlotStat {
+  label: string;
+  rangeText: string;
   count: number;
   minutes: number;
 }
 
-export interface PomodoroStats {
+export interface DetailedPomodoroStats {
+  range: StatsRange;
+  rangeCount: number;
+  rangeMinutes: number;
+  avgDailyMinutes: number;
+  activeDays: number;
   todayCount: number;
   todayMinutes: number;
   totalCount: number;
   totalMinutes: number;
   streakDays: number;
-  last7Days: DailyFocusStat[];
+  bestStreakDays: number;
+  trendTitle: string;
+  trendBars: TrendBarItem[];
+  targetBreakdown: TargetBreakdownItem[];
+  timeSlots: TimeSlotStat[];
+  peakSlotLabel: string;
+  filteredSessions: FocusSession[];
 }
 
 export function createUuid(): string {
@@ -113,6 +157,7 @@ export function createDefaultTimerState(settings: PomodoroSettings = DEFAULT_POM
     startedAt: null,
     endAt: null,
     label: "",
+    target: null,
     cycleCount: 0,
     updatedAt: 0
   };
@@ -120,6 +165,16 @@ export function createDefaultTimerState(settings: PomodoroSettings = DEFAULT_POM
 
 export function isPomodoroMode(val: unknown): val is PomodoroMode {
   return val === "focus" || val === "shortBreak" || val === "longBreak";
+}
+
+export function isFocusTarget(val: unknown): val is FocusTarget {
+  if (!val || typeof val !== "object") return false;
+  const o = val as Record<string, unknown>;
+  return (
+    (o.type === "custom" || o.type === "folder" || o.type === "todo") &&
+    typeof o.id === "string" &&
+    typeof o.name === "string"
+  );
 }
 
 export function isActiveTimerState(val: unknown): val is ActiveTimerState {
@@ -173,9 +228,24 @@ export function toLocalDateKey(epochMs: number): string {
   return `${y}-${m}-${day}`;
 }
 
+export function toLocalMonthKey(epochMs: number): string {
+  const d = new Date(epochMs);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
 export function formatTimeHm(epochMs: number): string {
   const d = new Date(epochMs);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function formatShortDate(epochMs: number, now = Date.now()): string {
+  const key = toLocalDateKey(epochMs);
+  if (key === toLocalDateKey(now)) return "今天";
+  const yest = new Date(now);
+  yest.setDate(yest.getDate() - 1);
+  if (key === toLocalDateKey(yest.getTime())) return "昨天";
+  const d = new Date(epochMs);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
 export function formatMinutesLabel(totalMinutes: number): string {
@@ -193,60 +263,236 @@ export function modeTitle(mode: PomodoroMode): string {
 
 const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
-export function computePomodoroStats(sessions: FocusSession[], now = Date.now()): PomodoroStats {
-  const active = sessions.filter((s) => s.deletedAt === null);
-  const todayKey = toLocalDateKey(now);
+function startOfDayMs(epochMs: number): number {
+  const d = new Date(epochMs);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
 
-  const byDay = new Map<string, { count: number; minutes: number }>();
+function computeBestStreak(dayKeys: Set<string>): number {
+  if (dayKeys.size === 0) return 0;
+  const sorted = Array.from(dayKeys).sort();
+  let best = 1;
+  let cur = 1;
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = new Date(`${sorted[i - 1]}T12:00:00`).getTime();
+    const next = new Date(`${sorted[i]}T12:00:00`).getTime();
+    const diffDays = Math.round((next - prev) / 86_400_000);
+    if (diffDays === 1) {
+      cur++;
+      if (cur > best) best = cur;
+    } else if (diffDays > 1) {
+      cur = 1;
+    }
+  }
+  return best;
+}
+
+export function computeDetailedStats(
+  sessions: FocusSession[],
+  range: StatsRange = "today",
+  now = Date.now()
+): DetailedPomodoroStats {
+  const active = sessions
+    .filter((s) => s.deletedAt === null)
+    .sort((a, b) => b.completedAt - a.completedAt);
+
+  const todayKey = toLocalDateKey(now);
+  const todayStart = startOfDayMs(now);
+
+  // Range start cutoff
+  let rangeStart = 0;
+  let spanDays = 1;
+  if (range === "today") {
+    rangeStart = todayStart;
+    spanDays = 1;
+  } else if (range === "week") {
+    const d = new Date(now);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - 6);
+    rangeStart = d.getTime();
+    spanDays = 7;
+  } else if (range === "month") {
+    const d = new Date(now);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - 29);
+    rangeStart = d.getTime();
+    spanDays = 30;
+  }
+
+  const byDayAll = new Map<string, { count: number; minutes: number }>();
+  const byMonthAll = new Map<string, { count: number; minutes: number }>();
   let totalCount = 0;
   let totalMinutes = 0;
 
   for (const s of active) {
     totalCount++;
     totalMinutes += s.durationMinutes;
-    const key = toLocalDateKey(s.completedAt);
-    const cur = byDay.get(key) ?? { count: 0, minutes: 0 };
-    cur.count += 1;
-    cur.minutes += s.durationMinutes;
-    byDay.set(key, cur);
+    const dk = toLocalDateKey(s.completedAt);
+    const dBucket = byDayAll.get(dk) ?? { count: 0, minutes: 0 };
+    dBucket.count += 1;
+    dBucket.minutes += s.durationMinutes;
+    byDayAll.set(dk, dBucket);
+
+    const mk = toLocalMonthKey(s.completedAt);
+    const mBucket = byMonthAll.get(mk) ?? { count: 0, minutes: 0 };
+    mBucket.count += 1;
+    mBucket.minutes += s.durationMinutes;
+    byMonthAll.set(mk, mBucket);
   }
 
-  const today = byDay.get(todayKey) ?? { count: 0, minutes: 0 };
+  const today = byDayAll.get(todayKey) ?? { count: 0, minutes: 0 };
 
-  // Compute consecutive streak days (starting from today, or yesterday if today has 0 yet)
+  // Streaks
   let streakDays = 0;
   const cursor = new Date(now);
   cursor.setHours(12, 0, 0, 0);
-  if (!byDay.has(toLocalDateKey(cursor.getTime()))) {
+  if (!byDayAll.has(toLocalDateKey(cursor.getTime()))) {
     cursor.setDate(cursor.getDate() - 1);
   }
-  while (byDay.has(toLocalDateKey(cursor.getTime()))) {
+  while (byDayAll.has(toLocalDateKey(cursor.getTime()))) {
     streakDays++;
     cursor.setDate(cursor.getDate() - 1);
   }
+  const bestStreakDays = Math.max(streakDays, computeBestStreak(new Set(byDayAll.keys())));
 
-  // Last 7 days bar data (oldest -> today)
-  const last7Days: DailyFocusStat[] = [];
-  for (let offset = 6; offset >= 0; offset--) {
-    const d = new Date(now);
-    d.setHours(12, 0, 0, 0);
-    d.setDate(d.getDate() - offset);
-    const key = toLocalDateKey(d.getTime());
-    const bucket = byDay.get(key) ?? { count: 0, minutes: 0 };
-    last7Days.push({
-      dateKey: key,
-      label: offset === 0 ? "今天" : `周${WEEKDAY_LABELS[d.getDay()] ?? ""}`,
-      count: bucket.count,
-      minutes: bucket.minutes
-    });
+  // Filter sessions for selected range
+  const filteredSessions =
+    range === "all" ? active : active.filter((s) => s.completedAt >= rangeStart);
+
+  let rangeCount = 0;
+  let rangeMinutes = 0;
+  const activeRangeDays = new Set<string>();
+  const targetMap = new Map<string, { type: FocusTargetType; name: string; count: number; minutes: number }>();
+
+  const timeSlots: TimeSlotStat[] = [
+    { label: "深夜", rangeText: "00-06", count: 0, minutes: 0 },
+    { label: "早晨", rangeText: "06-09", count: 0, minutes: 0 },
+    { label: "上午", rangeText: "09-12", count: 0, minutes: 0 },
+    { label: "午间", rangeText: "12-14", count: 0, minutes: 0 },
+    { label: "下午", rangeText: "14-18", count: 0, minutes: 0 },
+    { label: "晚上", rangeText: "18-22", count: 0, minutes: 0 },
+    { label: "夜间", rangeText: "22-24", count: 0, minutes: 0 }
+  ];
+
+  for (const s of filteredSessions) {
+    rangeCount++;
+    rangeMinutes += s.durationMinutes;
+    activeRangeDays.add(toLocalDateKey(s.completedAt));
+
+    // Target breakdown
+    const tType: FocusTargetType = s.target?.type ?? "custom";
+    const tName = (s.target?.name || s.label || "自由专注").trim();
+    const tKey = `${tType}:${s.target?.id || tName}`;
+    const tb = targetMap.get(tKey) ?? { type: tType, name: tName, count: 0, minutes: 0 };
+    tb.count += 1;
+    tb.minutes += s.durationMinutes;
+    targetMap.set(tKey, tb);
+
+    // Time-of-day slot
+    const hr = new Date(s.startedAt || s.completedAt).getHours();
+    const slotIdx =
+      hr < 6 ? 0 : hr < 9 ? 1 : hr < 12 ? 2 : hr < 14 ? 3 : hr < 18 ? 4 : hr < 22 ? 5 : 6;
+    timeSlots[slotIdx]!.count += 1;
+    timeSlots[slotIdx]!.minutes += s.durationMinutes;
+  }
+
+  const effectiveDays =
+    range === "all" ? Math.max(1, activeRangeDays.size) : Math.max(1, spanDays);
+  const avgDailyMinutes = Math.round(rangeMinutes / effectiveDays);
+
+  const targetBreakdown: TargetBreakdownItem[] = Array.from(targetMap.entries())
+    .map(([key, item]) => ({
+      key,
+      ...item,
+      percent: rangeMinutes > 0 ? Math.round((item.minutes / rangeMinutes) * 100) : 0
+    }))
+    .sort((a, b) => b.minutes - a.minutes || b.count - a.count)
+    .slice(0, 8);
+
+  let peakSlotLabel = "—";
+  let peakMinutes = 0;
+  for (const slot of timeSlots) {
+    if (slot.minutes > peakMinutes) {
+      peakMinutes = slot.minutes;
+      peakSlotLabel = `${slot.label} (${slot.rangeText})`;
+    }
+  }
+
+  // Trend bars by range
+  const trendBars: TrendBarItem[] = [];
+  let trendTitle = "近 7 天专注趋势";
+
+  if (range === "month") {
+    trendTitle = "近 30 天专注趋势";
+    for (let offset = 29; offset >= 0; offset--) {
+      const d = new Date(now);
+      d.setHours(12, 0, 0, 0);
+      d.setDate(d.getDate() - offset);
+      const dk = toLocalDateKey(d.getTime());
+      const b = byDayAll.get(dk) ?? { count: 0, minutes: 0 };
+      const showLabel = offset === 0 ? "今" : offset % 5 === 0 ? `${d.getDate()}` : "";
+      trendBars.push({
+        key: dk,
+        label: showLabel,
+        count: b.count,
+        minutes: b.minutes,
+        isCurrent: offset === 0
+      });
+    }
+  } else if (range === "all") {
+    trendTitle = "近 6 个月专注趋势";
+    const curMonthKey = toLocalMonthKey(now);
+    for (let offset = 5; offset >= 0; offset--) {
+      const d = new Date(now);
+      d.setDate(1);
+      d.setHours(12, 0, 0, 0);
+      d.setMonth(d.getMonth() - offset);
+      const mk = toLocalMonthKey(d.getTime());
+      const b = byMonthAll.get(mk) ?? { count: 0, minutes: 0 };
+      trendBars.push({
+        key: mk,
+        label: `${d.getMonth() + 1}月`,
+        count: b.count,
+        minutes: b.minutes,
+        isCurrent: mk === curMonthKey
+      });
+    }
+  } else {
+    trendTitle = "近 7 天专注趋势";
+    for (let offset = 6; offset >= 0; offset--) {
+      const d = new Date(now);
+      d.setHours(12, 0, 0, 0);
+      d.setDate(d.getDate() - offset);
+      const dk = toLocalDateKey(d.getTime());
+      const b = byDayAll.get(dk) ?? { count: 0, minutes: 0 };
+      trendBars.push({
+        key: dk,
+        label: offset === 0 ? "今天" : `周${WEEKDAY_LABELS[d.getDay()] ?? ""}`,
+        count: b.count,
+        minutes: b.minutes,
+        isCurrent: offset === 0
+      });
+    }
   }
 
   return {
+    range,
+    rangeCount,
+    rangeMinutes,
+    avgDailyMinutes,
+    activeDays: activeRangeDays.size,
     todayCount: today.count,
     todayMinutes: today.minutes,
     totalCount,
     totalMinutes,
     streakDays,
-    last7Days
+    bestStreakDays,
+    trendTitle,
+    trendBars,
+    targetBreakdown,
+    timeSlots,
+    peakSlotLabel,
+    filteredSessions
   };
 }

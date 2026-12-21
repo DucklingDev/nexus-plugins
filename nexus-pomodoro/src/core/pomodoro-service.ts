@@ -1,14 +1,18 @@
 import {
   type ActiveTimerState,
   DEFAULT_POMODORO_SETTINGS,
+  type DetailedPomodoroStats,
   type FocusSession,
+  type FocusTarget,
   POMODORO_NAMESPACE,
   POMODORO_SCHEMA_VERSION,
   type PomodoroMode,
   type PomodoroSettings,
   type PomodoroSnapshot,
-  type PomodoroStats,
-  computePomodoroStats,
+  type StatsRange,
+  TODO_NAMESPACE,
+  type TodoTaskOption,
+  computeDetailedStats,
   createDefaultTimerState,
   isActiveTimerState,
   isFocusSession,
@@ -399,6 +403,23 @@ export class PomodoroService {
     this.timer = {
       ...this.timer,
       label: trimmed,
+      target: trimmed ? { type: "custom", id: trimmed, name: trimmed } : null,
+      updatedAt: nextTimestamp(this.timer.updatedAt, now)
+    };
+    await this.persistLocal();
+    this.emitData();
+    await this.pushKey(TIMER_KEY, this.timer);
+  }
+
+  async setTarget(target: FocusTarget | null): Promise<void> {
+    const cleanTarget = target
+      ? { type: target.type, id: target.id.trim(), name: target.name.trim().slice(0, 80) }
+      : null;
+    const now = this.nowFn();
+    this.timer = {
+      ...this.timer,
+      target: cleanTarget,
+      label: cleanTarget ? cleanTarget.name : "",
       updatedAt: nextTimestamp(this.timer.updatedAt, now)
     };
     await this.persistLocal();
@@ -464,6 +485,7 @@ export class PomodoroService {
           id: sessionId,
           mode: "focus",
           label: this.timer.label.trim(),
+          target: this.timer.target ? { ...this.timer.target } : null,
           durationMinutes,
           startedAt,
           completedAt,
@@ -553,7 +575,98 @@ export class PomodoroService {
       .sort((a, b) => b.completedAt - a.completedAt);
   }
 
-  getStats(now = this.nowFn()): PomodoroStats {
-    return computePomodoroStats(Array.from(this.sessionMap.values()), now);
+  getDetailedStats(range: StatsRange = "today", now = this.nowFn()): DetailedPomodoroStats {
+    return computeDetailedStats(Array.from(this.sessionMap.values()), range, now);
+  }
+
+  /**
+   * Loads active (uncompleted, non-deleted) tasks from Nexus Todo via Nexus SDK storage.
+   */
+  async listTodoTasks(fallbackLocalLoader?: () => Promise<unknown>): Promise<TodoTaskOption[]> {
+    const lists = new Map<string, { name: string; color: string }>();
+    lists.set("inbox", { name: "收集箱", color: "#6366f1" });
+    const rawTasks: Array<Record<string, unknown>> = [];
+
+    if (!this.sdk) this.tryAttachSdk();
+    if (this.sdk) {
+      try {
+        const entries = await this.sdk.storage.list(TODO_NAMESPACE);
+        for (const entry of entries) {
+          if (entry.key.includes(".conflict-") || !entry.value || typeof entry.value !== "object") continue;
+          const v = entry.value as Record<string, unknown>;
+          if (entry.key.startsWith("list-") && v.deletedAt === null && typeof v.id === "string" && typeof v.name === "string") {
+            lists.set(v.id, {
+              name: v.name,
+              color: typeof v.color === "string" ? v.color : "#6366f1"
+            });
+          } else if (entry.key.startsWith("task-")) {
+            rawTasks.push(v);
+          }
+        }
+      } catch {
+        // fall through to local fallback
+      }
+    }
+
+    if (rawTasks.length === 0 && fallbackLocalLoader) {
+      try {
+        const localData = (await fallbackLocalLoader()) as {
+          lists?: Record<string, Record<string, unknown>>;
+          tasks?: Record<string, Record<string, unknown>>;
+        } | null;
+        if (localData?.lists) {
+          for (const l of Object.values(localData.lists)) {
+            if (l && l.deletedAt === null && typeof l.id === "string" && typeof l.name === "string") {
+              lists.set(l.id, {
+                name: l.name,
+                color: typeof l.color === "string" ? l.color : "#6366f1"
+              });
+            }
+          }
+        }
+        if (localData?.tasks) {
+          for (const t of Object.values(localData.tasks)) {
+            if (t) rawTasks.push(t);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const out: TodoTaskOption[] = [];
+    const seen = new Set<string>();
+    for (const t of rawTasks) {
+      if (
+        typeof t.id !== "string" ||
+        typeof t.title !== "string" ||
+        !t.title.trim() ||
+        t.deletedAt !== null ||
+        t.completed === true ||
+        seen.has(t.id)
+      ) {
+        continue;
+      }
+      seen.add(t.id);
+      const listInfo = lists.get(typeof t.listId === "string" ? t.listId : "inbox") ?? {
+        name: "收集箱",
+        color: "#6366f1"
+      };
+      out.push({
+        id: t.id,
+        title: t.title.trim(),
+        listName: listInfo.name,
+        listColor: listInfo.color,
+        dueDate: typeof t.dueDate === "string" ? t.dueDate : null,
+        priority: typeof t.priority === "number" ? t.priority : 0
+      });
+    }
+
+    return out.sort((a, b) => {
+      if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      if (a.dueDate && !b.dueDate) return -1;
+      if (!a.dueDate && b.dueDate) return 1;
+      return b.priority - a.priority || a.title.localeCompare(b.title);
+    });
   }
 }
