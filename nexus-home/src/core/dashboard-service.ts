@@ -126,6 +126,37 @@ export class DashboardService {
     return true;
   }
 
+  /**
+   * Adds a quick task directly into Nexus Todo's Inbox (due today) from the Home Dashboard.
+   */
+  async quickAddTodoTask(rawTitle: string): Promise<boolean> {
+    const title = rawTitle.trim();
+    if (!title) return false;
+    if (!this.sdk) this.tryAttachSdk();
+    if (!this.sdk) return false;
+    const now = this.nowFn();
+    const id =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `id-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const task = {
+      id,
+      listId: "inbox",
+      title,
+      notes: "",
+      completed: false,
+      completedAt: null,
+      dueDate: todayDateString(new Date(now)),
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null
+    };
+    await this.sdk.storage.set("nexus-todo", `task-${id}`, task);
+    this.emit();
+    return true;
+  }
+
   private async listNamespace(ns: string): Promise<Array<{ key: string; value: unknown }>> {
     if (!this.sdk) this.tryAttachSdk();
     if (!this.sdk) return [];
