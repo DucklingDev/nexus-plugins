@@ -232,8 +232,8 @@ export class TransactionModal extends Modal {
           cls: `nf-cat-chip ${this.categoryId === c.id ? "is-selected" : ""}`
         });
         chip.type = "button";
+        chip.style.setProperty("--nf-cat-color", c.color);
         const iconWrap = chip.createSpan({ cls: "nf-cat-icon" });
-        iconWrap.style.setProperty("--nf-cat-color", c.color);
         setIcon(iconWrap, c.icon);
         chip.createSpan({ cls: "nf-cat-name", text: c.name });
         chip.addEventListener("click", () => {

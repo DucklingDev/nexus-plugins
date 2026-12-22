@@ -1,7 +1,7 @@
 {
   "id": "nexus-finance",
   "name": "Nexus Finance",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "1.6.0",
   "description": "Multi-account, multi-currency personal finance tracker with budgets, savings goals, recurring bills, analytics, and Nexus cross-device sync.",
   "author": "Nexus",
