@@ -30,16 +30,20 @@ import {
   todayDateKey
 } from "../models/finance";
 
-export interface NexusStorageApi {
-  readJson<T>(key: string): Promise<T | null>;
-  writeJson(key: string, data: unknown): Promise<void>;
-  list(prefix?: string): Promise<string[]>;
-  delete(key: string): Promise<void>;
-}
-
 export interface NexusSdkLike {
-  storage(namespace: string): NexusStorageApi;
-  on?(event: string, cb: (payload?: unknown) => void): () => void;
+  auth?: { isAuthenticated?: () => boolean };
+  sync?: { getConnectionState?: () => string };
+  storage: {
+    get<T = unknown>(namespace: string, key: string): Promise<T | null>;
+    set<T = unknown>(namespace: string, key: string, value: T): Promise<void>;
+    list(namespace: string): Promise<Array<{ key: string; value: unknown }>>;
+  };
+  events?: {
+    on(
+      event: string,
+      listener: (payload?: { namespace?: string; key?: string }) => void
+    ): () => void;
+  };
 }
 
 export interface FinanceServiceHost {
@@ -67,7 +71,7 @@ export class FinanceService {
   private recurringBills = new Map<string, FinanceRecurringBill>();
 
   private listeners = new Set<() => void>();
-  private sdkStorage: NexusStorageApi | null = null;
+  private sdk: NexusSdkLike | null = null;
   private sdkUnsubs: Array<() => void> = [];
   private syncing = false;
   private pendingSync = false;
@@ -123,30 +127,31 @@ export class FinanceService {
   }
 
   tryAttachSdk(): boolean {
-    if (this.sdkStorage) return true;
+    if (this.sdk) return true;
     const sdk =
       this.host.getNexusSdk?.() ??
-      ((globalThis as unknown as { __nexusSdk?: NexusSdkLike }).__nexusSdk ?? null);
-    if (!sdk || typeof sdk.storage !== "function") {
+      (typeof window !== "undefined"
+        ? ((window as unknown as { __NEXUS_SDK__?: NexusSdkLike }).__NEXUS_SDK__ ?? null)
+        : null);
+    if (!sdk || !sdk.storage || typeof sdk.storage.list !== "function") {
       this.syncStatus = "local";
       return false;
     }
 
-    this.sdkStorage = sdk.storage(NAMESPACE);
+    this.sdk = sdk;
     this.syncStatus = "connecting";
 
-    if (typeof sdk.on === "function") {
-      const unsubStorage = sdk.on("storage:changed", (payload: unknown) => {
-        const p = payload as { namespace?: string; key?: string } | undefined;
-        if (p?.namespace && p.namespace !== NAMESPACE) return;
-        if (p?.key && p.key.includes(".conflict-")) return;
-        if (p?.key) {
-          void this.readSingleKeyFromSdk(p.key);
+    if (sdk.events && typeof sdk.events.on === "function") {
+      const unsubStorage = sdk.events.on("storage:changed", (payload) => {
+        if (payload?.namespace && payload.namespace !== NAMESPACE) return;
+        if (payload?.key && payload.key.includes(".conflict-")) return;
+        if (payload?.key) {
+          void this.readSingleKeyFromSdk(payload.key);
         } else {
           void this.syncFromSdk();
         }
       });
-      const unsubSync = sdk.on("sync:complete", () => {
+      const unsubSync = sdk.events.on("sync:complete", () => {
         void this.syncFromSdk();
       });
       this.sdkUnsubs.push(unsubStorage, unsubSync);
@@ -223,9 +228,9 @@ export class FinanceService {
   }
 
   private async pushKey(key: string, data: unknown): Promise<void> {
-    if (!this.sdkStorage) return;
+    if (!this.sdk) return;
     try {
-      await this.sdkStorage.writeJson(key, data);
+      await this.sdk.storage.set(NAMESPACE, key, data);
       this.syncStatus = "synced";
     } catch {
       // keep local; next sync will reconcile
@@ -244,37 +249,37 @@ export class FinanceService {
     return false;
   }
 
-  private async readSingleKeyFromSdk(key: string): Promise<void> {
-    if (!this.sdkStorage || key.includes(".conflict-")) return;
-    try {
-      const raw = await this.sdkStorage.readJson<Record<string, unknown>>(key);
-      if (!raw) return;
-      let changed = false;
-      if (key === "prefs") {
-        const inc = raw as unknown as FinancePrefs;
-        if ((inc.updatedAt ?? 0) > (this.prefs.updatedAt ?? 0)) {
-          this.prefs = {
-            baseCurrency: inc.baseCurrency || "CNY",
-            exchangeRates: { ...DEFAULT_EXCHANGE_RATES, ...(inc.exchangeRates ?? {}) },
-            initialized: inc.initialized ?? true,
-            updatedAt: inc.updatedAt ?? Date.now()
-          };
-          changed = true;
-        }
-      } else if (key.startsWith("acc-")) {
-        changed = this.mergeRecord(this.accounts, raw as unknown as FinanceAccount);
-      } else if (key.startsWith("cat-")) {
-        changed = this.mergeRecord(this.categories, raw as unknown as FinanceCategory);
-      } else if (key.startsWith("tx-")) {
-        changed = this.mergeRecord(this.transactions, raw as unknown as FinanceTransaction);
-      } else if (key.startsWith("bgt-")) {
-        changed = this.mergeRecord(this.budgets, raw as unknown as FinanceBudget);
-      } else if (key.startsWith("sav-")) {
-        changed = this.mergeRecord(this.savingsGoals, raw as unknown as FinanceSavingsGoal);
-      } else if (key.startsWith("rec-")) {
-        changed = this.mergeRecord(this.recurringBills, raw as unknown as FinanceRecurringBill);
+  private applyRemoteEntry(key: string, raw: unknown): boolean {
+    if (!raw || typeof raw !== "object") return false;
+    if (key === "prefs") {
+      const inc = raw as FinancePrefs;
+      if ((inc.updatedAt ?? 0) > (this.prefs.updatedAt ?? 0)) {
+        this.prefs = {
+          baseCurrency: inc.baseCurrency || "CNY",
+          exchangeRates: { ...DEFAULT_EXCHANGE_RATES, ...(inc.exchangeRates ?? {}) },
+          ratesUpdatedAt: inc.ratesUpdatedAt ?? this.prefs.ratesUpdatedAt,
+          initialized: inc.initialized ?? true,
+          updatedAt: inc.updatedAt ?? Date.now()
+        };
+        return true;
       }
-      if (changed) {
+      return false;
+    }
+    if (key.startsWith("acc-")) return this.mergeRecord(this.accounts, raw as FinanceAccount);
+    if (key.startsWith("cat-")) return this.mergeRecord(this.categories, raw as FinanceCategory);
+    if (key.startsWith("tx-")) return this.mergeRecord(this.transactions, raw as FinanceTransaction);
+    if (key.startsWith("bgt-")) return this.mergeRecord(this.budgets, raw as FinanceBudget);
+    if (key.startsWith("sav-")) return this.mergeRecord(this.savingsGoals, raw as FinanceSavingsGoal);
+    if (key.startsWith("rec-")) return this.mergeRecord(this.recurringBills, raw as FinanceRecurringBill);
+    return false;
+  }
+
+  private async readSingleKeyFromSdk(key: string): Promise<void> {
+    if (!this.sdk || key.includes(".conflict-")) return;
+    try {
+      const raw = await this.sdk.storage.get<Record<string, unknown>>(NAMESPACE, key);
+      if (!raw) return;
+      if (this.applyRemoteEntry(key, raw)) {
         this.syncStatus = "synced";
         await this.persistLocal();
         this.emit();
@@ -285,43 +290,23 @@ export class FinanceService {
   }
 
   async syncFromSdk(): Promise<void> {
-    if (!this.sdkStorage) return;
+    if (!this.sdk) return;
     if (this.syncing) {
       this.pendingSync = true;
       return;
     }
     this.syncing = true;
     try {
-      const keys = (await this.sdkStorage.list()).filter((k) => !k.includes(".conflict-"));
+      const entries = (await this.sdk.storage.list(NAMESPACE)).filter(
+        (e) => !e.key.includes(".conflict-")
+      );
       let changed = false;
-      const remoteKeySet = new Set(keys);
+      const remoteKeySet = new Set<string>();
 
-      for (const key of keys) {
-        const raw = await this.sdkStorage.readJson<Record<string, unknown>>(key);
-        if (!raw) continue;
-        if (key === "prefs") {
-          const inc = raw as unknown as FinancePrefs;
-          if ((inc.updatedAt ?? 0) > (this.prefs.updatedAt ?? 0)) {
-            this.prefs = {
-              baseCurrency: inc.baseCurrency || "CNY",
-              exchangeRates: { ...DEFAULT_EXCHANGE_RATES, ...(inc.exchangeRates ?? {}) },
-              initialized: inc.initialized ?? true,
-              updatedAt: inc.updatedAt ?? Date.now()
-            };
-            changed = true;
-          }
-        } else if (key.startsWith("acc-")) {
-          if (this.mergeRecord(this.accounts, raw as unknown as FinanceAccount)) changed = true;
-        } else if (key.startsWith("cat-")) {
-          if (this.mergeRecord(this.categories, raw as unknown as FinanceCategory)) changed = true;
-        } else if (key.startsWith("tx-")) {
-          if (this.mergeRecord(this.transactions, raw as unknown as FinanceTransaction)) changed = true;
-        } else if (key.startsWith("bgt-")) {
-          if (this.mergeRecord(this.budgets, raw as unknown as FinanceBudget)) changed = true;
-        } else if (key.startsWith("sav-")) {
-          if (this.mergeRecord(this.savingsGoals, raw as unknown as FinanceSavingsGoal)) changed = true;
-        } else if (key.startsWith("rec-")) {
-          if (this.mergeRecord(this.recurringBills, raw as unknown as FinanceRecurringBill)) changed = true;
+      for (const entry of entries) {
+        remoteKeySet.add(entry.key);
+        if (this.applyRemoteEntry(entry.key, entry.value)) {
+          changed = true;
         }
       }
 

@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  FinanceService,
-  type NexusSdkLike,
-  type NexusStorageApi
-} from "../src/core/finance-service";
+import { FinanceService, type NexusSdkLike } from "../src/core/finance-service";
 import type { FinanceSnapshot } from "../src/models/finance";
 
 function createMemoryHost(sdk?: NexusSdkLike) {
@@ -21,33 +17,30 @@ function createMemoryHost(sdk?: NexusSdkLike) {
 
 function createMockSdk(): { sdk: NexusSdkLike; store: Map<string, unknown> } {
   const store = new Map<string, unknown>();
-  const listeners = new Map<string, Set<(p?: unknown) => void>>();
-
-  const storageApi: NexusStorageApi = {
-    async readJson<T>(key: string) {
-      return (store.get(key) as T) ?? null;
-    },
-    async writeJson(key: string, data: unknown) {
-      store.set(key, structuredClone(data));
-      for (const cb of listeners.get("storage:changed") ?? []) {
-        cb({ namespace: "nexus-finance", key });
-      }
-    },
-    async list() {
-      return Array.from(store.keys());
-    },
-    async delete(key: string) {
-      store.delete(key);
-    }
-  };
+  const listeners = new Map<string, Set<(p?: { namespace?: string; key?: string }) => void>>();
 
   const sdk: NexusSdkLike = {
-    storage: () => storageApi,
-    on: (event, cb) => {
-      const set = listeners.get(event) ?? new Set();
-      set.add(cb);
-      listeners.set(event, set);
-      return () => set.delete(cb);
+    storage: {
+      async get<T>(_ns: string, key: string) {
+        return (store.get(key) as T) ?? null;
+      },
+      async set(_ns: string, key: string, data: unknown) {
+        store.set(key, structuredClone(data));
+        for (const cb of listeners.get("storage:changed") ?? []) {
+          cb({ namespace: "nexus-finance", key });
+        }
+      },
+      async list(_ns: string) {
+        return Array.from(store.entries()).map(([key, value]) => ({ key, value }));
+      }
+    },
+    events: {
+      on: (event, cb) => {
+        const set = listeners.get(event) ?? new Set();
+        set.add(cb);
+        listeners.set(event, set);
+        return () => set.delete(cb);
+      }
     }
   };
 
