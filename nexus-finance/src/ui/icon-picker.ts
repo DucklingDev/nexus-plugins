@@ -2,7 +2,7 @@ import { Notice, setIcon } from "obsidian";
 import {
   FINANCE_EMOJI_ICONS,
   FINANCE_LUCIDE_ICONS,
-  compressImageFileToIconDataUrl,
+  compressImageFileToIcon,
   extractEmoji,
   isEmojiIcon,
   isImageIcon
@@ -95,7 +95,7 @@ export function renderIconPicker(
       const right = uploadBox.createDiv({ cls: "nf-icon-upload-info" });
       right.createDiv({
         cls: "nf-icon-upload-tip",
-        text: "支持 PNG / JPG / WebP / SVG，自动压缩为 96×96 并跨端同步"
+        text: "支持 PNG / JPG / WebP / SVG，自动裁剪为 64×64 并转为体积最小格式（AVIF / WebP）"
       });
 
       const fileInput = right.createEl("input", {
@@ -115,10 +115,11 @@ export function renderIconPicker(
         const file = fileInput.files?.[0];
         if (!file) return;
         try {
-          const dataUrl = await compressImageFileToIconDataUrl(file, 96);
-          currentIcon = dataUrl;
-          onSelect(dataUrl);
-          new Notice("自定义图标已上传");
+          const result = await compressImageFileToIcon(file, 64);
+          currentIcon = result.dataUrl;
+          onSelect(result.dataUrl);
+          const kb = Math.max(0.1, Math.round((result.bytes / 1024) * 10) / 10);
+          new Notice(`图标已自动压缩转换（${result.format} · ${kb} KB）`);
           renderBody();
         } catch {
           new Notice("图标处理失败，请换一张图片重试");

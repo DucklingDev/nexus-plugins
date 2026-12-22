@@ -104,46 +104,132 @@ export function extractEmoji(icon: string): string {
   return icon.slice(6);
 }
 
+export interface CompressedIconResult {
+  dataUrl: string;
+  format: string;
+  bytes: number;
+}
+
+function estimateDataUrlBytes(dataUrl: string): number {
+  const idx = dataUrl.indexOf(",");
+  if (idx === -1) return dataUrl.length;
+  const payload = dataUrl.slice(idx + 1);
+  if (dataUrl.slice(0, idx).includes(";base64")) {
+    return Math.ceil((payload.length * 3) / 4);
+  }
+  return payload.length;
+}
+
+function hasTransparency(ctx: CanvasRenderingContext2D, size: number): boolean {
+  try {
+    const data = ctx.getImageData(0, 0, size, size).data;
+    for (let i = 3; i < data.length; i += 4) {
+      if ((data[i] ?? 255) < 250) return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+function encodeSmallestFromCanvas(canvas: HTMLCanvasElement, opaque: boolean): CompressedIconResult {
+  const tryMime = (mime: string, quality?: number): string | null => {
+    try {
+      const url = quality !== undefined ? canvas.toDataURL(mime, quality) : canvas.toDataURL(mime);
+      if (url.startsWith(`data:${mime}`)) return url;
+    } catch {
+      // format unsupported on this WebView
+    }
+    return null;
+  };
+
+  const candidates: Array<{ format: string; dataUrl: string }> = [];
+  const avif = tryMime("image/avif", 0.6);
+  if (avif) candidates.push({ format: "AVIF", dataUrl: avif });
+
+  const webp = tryMime("image/webp", 0.72);
+  if (webp) candidates.push({ format: "WebP", dataUrl: webp });
+
+  if (opaque) {
+    const jpeg = tryMime("image/jpeg", 0.75);
+    if (jpeg) candidates.push({ format: "JPEG", dataUrl: jpeg });
+  }
+
+  const png = tryMime("image/png");
+  if (png) candidates.push({ format: "PNG", dataUrl: png });
+
+  candidates.sort((a, b) => a.dataUrl.length - b.dataUrl.length);
+  let best = candidates[0] ?? { format: "PNG", dataUrl: canvas.toDataURL("image/png") };
+
+  // Extra pass if still > 4.5KB
+  if (estimateDataUrlBytes(best.dataUrl) > 4500) {
+    const tighter =
+      tryMime("image/avif", 0.45) ??
+      tryMime("image/webp", 0.52) ??
+      (opaque ? tryMime("image/jpeg", 0.58) : null);
+    if (tighter && tighter.length < best.dataUrl.length) {
+      const fmt = tighter.startsWith("data:image/avif")
+        ? "AVIF"
+        : tighter.startsWith("data:image/webp")
+          ? "WebP"
+          : "JPEG";
+      best = { format: fmt, dataUrl: tighter };
+    }
+  }
+
+  return {
+    dataUrl: best.dataUrl,
+    format: best.format,
+    bytes: estimateDataUrlBytes(best.dataUrl)
+  };
+}
+
 /**
- * Compresses an uploaded image File into a lightweight 96x96 data URL (<10KB)
- * so it syncs cleanly via Nexus SDK JSON and renders in both Obsidian & Web Console.
+ * Compresses an uploaded image File into the smallest possible 64x64 icon data URL
+ * (automatically testing AVIF / WebP / JPEG / PNG and picking the smallest format).
  */
-export function compressImageFileToIconDataUrl(file: File, size = 96): Promise<string> {
+export function compressImageFileToIcon(file: File, size = 64): Promise<CompressedIconResult> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("读取图片失败"));
     reader.onload = () => {
-      const dataUrl = String(reader.result || "");
-      // Keep tiny SVGs as-is if under 16KB
-      if (file.type === "image/svg+xml" && dataUrl.length < 16_000) {
-        resolve(dataUrl);
-        return;
-      }
+      const rawDataUrl = String(reader.result || "");
+      const svgBytes = file.type === "image/svg+xml" ? estimateDataUrlBytes(rawDataUrl) : Infinity;
+
       const img = new Image();
-      img.onerror = () => reject(new Error("解析图片失败"));
+      img.onerror = () => {
+        if (file.type === "image/svg+xml") {
+          resolve({ dataUrl: rawDataUrl, format: "SVG", bytes: svgBytes });
+          return;
+        }
+        reject(new Error("解析图片失败"));
+      };
       img.onload = () => {
         const canvas = document.createElement("canvas");
         canvas.width = size;
         canvas.height = size;
         const ctx = canvas.getContext("2d");
         if (!ctx) {
-          resolve(dataUrl);
+          resolve({ dataUrl: rawDataUrl, format: "IMG", bytes: estimateDataUrlBytes(rawDataUrl) });
           return;
         }
-        // Center-crop square
-        const minSide = Math.min(img.width, img.height);
-        const sx = (img.width - minSide) / 2;
-        const sy = (img.height - minSide) / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        const minSide = Math.min(img.width || size, img.height || size);
+        const sx = ((img.width || size) - minSide) / 2;
+        const sy = ((img.height || size) - minSide) / 2;
         ctx.clearRect(0, 0, size, size);
         ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-        const webp = canvas.toDataURL("image/webp", 0.82);
-        if (webp.startsWith("data:image/webp")) {
-          resolve(webp);
-        } else {
-          resolve(canvas.toDataURL("image/png"));
+
+        const opaque = !hasTransparency(ctx, size);
+        const bestRaster = encodeSmallestFromCanvas(canvas, opaque);
+        if (svgBytes < bestRaster.bytes && svgBytes <= 4096) {
+          resolve({ dataUrl: rawDataUrl, format: "SVG", bytes: svgBytes });
+          return;
         }
+        resolve(bestRaster);
       };
-      img.src = dataUrl;
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   });
