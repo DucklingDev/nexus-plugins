@@ -1,4 +1,4 @@
-import { type App, Modal, Notice } from "obsidian";
+import { type App, Modal, Notice, setIcon } from "obsidian";
 import type { FinanceService } from "../core/finance-service";
 import { renderFinanceIcon, renderIconPicker } from "./icon-picker";
 import {
@@ -8,6 +8,7 @@ import {
   DEFAULT_EXCHANGE_RATES,
   type FinanceAccount,
   type FinanceBudget,
+  type FinanceCategory,
   type FinanceRecurringBill,
   type FinanceSavingsGoal,
   type FinanceTransaction,
@@ -291,10 +292,21 @@ export class TransactionModal extends Modal {
     if (this.type !== "transfer") {
       const catHeader = contentEl.createDiv({ cls: "nf-cat-header" });
       catHeader.createEl("label", { text: "选择分类" });
-      const addCatBtn = catHeader.createEl("button", { cls: "nf-link-btn", text: "+ 自定义分类" });
+      const catActions = catHeader.createDiv({ cls: "nf-cat-header-actions" });
+      const manageCatBtn = catActions.createEl("button", { cls: "nf-link-btn", text: "管理分类" });
+      manageCatBtn.type = "button";
+      manageCatBtn.addEventListener("click", () => {
+        new CategoryManagerModal(
+          this.app,
+          this.service,
+          this.type as CategoryType,
+          () => this.render()
+        ).open();
+      });
+      const addCatBtn = catActions.createEl("button", { cls: "nf-link-btn", text: "+ 新建" });
       addCatBtn.type = "button";
       addCatBtn.addEventListener("click", () => {
-        new QuickCategoryModal(this.app, this.service, this.type as CategoryType, (catId) => {
+        new CategoryEditModal(this.app, this.service, this.type as CategoryType, undefined, (catId) => {
           this.categoryId = catId;
           this.render();
         }).open();
@@ -405,25 +417,33 @@ export class TransactionModal extends Modal {
   }
 }
 
-class QuickCategoryModal extends Modal {
-  private name = "";
-  private icon = "tag";
-  private color = COLOR_SWATCHES[0]!;
+export class CategoryEditModal extends Modal {
+  private name: string;
+  private icon: string;
+  private color: string;
 
   constructor(
     app: App,
     private readonly service: FinanceService,
     private readonly type: CategoryType,
-    private readonly onCreated: (catId: string) => void
+    private readonly existing?: FinanceCategory,
+    private readonly onSaved?: (catId: string) => void
   ) {
     super(app);
+    this.name = existing?.name ?? "";
+    this.icon = existing?.icon ?? "tag";
+    this.color = existing?.color ?? COLOR_SWATCHES[0]!;
   }
 
   onOpen(): void {
     this.modalEl.addClass("nf-modal");
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h3", { text: `新建${this.type === "expense" ? "支出" : "收入"}分类` });
+    contentEl.createEl("h3", {
+      text: this.existing
+        ? `编辑${this.type === "expense" ? "支出" : "收入"}分类`
+        : `新建${this.type === "expense" ? "支出" : "收入"}分类`
+    });
 
     const field = contentEl.createDiv({ cls: "nf-field" });
     field.createEl("label", { text: "分类名称" });
@@ -432,6 +452,7 @@ class QuickCategoryModal extends Modal {
       type: "text",
       attr: { placeholder: "例如：宠物、咖啡、数码..." }
     });
+    input.value = this.name;
     input.addEventListener("input", () => {
       this.name = input.value;
     });
@@ -459,27 +480,145 @@ class QuickCategoryModal extends Modal {
     }
 
     const actions = contentEl.createDiv({ cls: "nf-modal-actions" });
+    if (this.existing) {
+      const del = actions.createEl("button", { cls: "nf-btn nf-btn-danger", text: "删除分类" });
+      del.type = "button";
+      del.addEventListener("click", async () => {
+        if (this.service.getCategories(this.type).length <= 1) {
+          new Notice("至少需要保留一个分类");
+          return;
+        }
+        await this.service.deleteCategory(this.existing!.id);
+        new Notice("已删除分类");
+        this.onSaved?.("");
+        this.close();
+      });
+    }
     const right = actions.createDiv({ cls: "nf-modal-actions-right" });
     const cancel = right.createEl("button", { cls: "nf-btn", text: "取消" });
     cancel.type = "button";
     cancel.addEventListener("click", () => this.close());
-    const save = right.createEl("button", { cls: "nf-btn nf-btn-primary", text: "创建" });
+    const save = right.createEl("button", {
+      cls: "nf-btn nf-btn-primary",
+      text: this.existing ? "保存" : "创建"
+    });
     save.type = "button";
     save.addEventListener("click", async () => {
       if (!this.name.trim()) {
         new Notice("请输入分类名称");
         return;
       }
-      const created = await this.service.saveCategory({
+      const saved = await this.service.saveCategory({
+        id: this.existing?.id,
         name: this.name.trim(),
         type: this.type,
         icon: this.icon,
         color: this.color
       });
-      this.onCreated(created.id);
+      new Notice(this.existing ? "分类已更新" : "分类已创建");
+      this.onSaved?.(saved.id);
       this.close();
     });
     window.setTimeout(() => input.focus(), 30);
+  }
+}
+
+export class CategoryManagerModal extends Modal {
+  private activeType: CategoryType;
+
+  constructor(
+    app: App,
+    private readonly service: FinanceService,
+    initialType: CategoryType = "expense",
+    private readonly onChanged?: () => void
+  ) {
+    super(app);
+    this.activeType = initialType;
+  }
+
+  onOpen(): void {
+    this.modalEl.addClass("nf-modal");
+    this.render();
+  }
+
+  private render(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+
+    const head = contentEl.createDiv({ cls: "nf-rates-modal-head" });
+    head.createEl("h3", { text: "分类管理" });
+    const addBtn = head.createEl("button", { cls: "nf-btn nf-btn-sm nf-btn-primary", text: "+ 新建分类" });
+    addBtn.type = "button";
+    addBtn.addEventListener("click", () => {
+      new CategoryEditModal(this.app, this.service, this.activeType, undefined, () => {
+        this.render();
+        this.onChanged?.();
+      }).open();
+    });
+
+    const seg = contentEl.createDiv({ cls: "nf-seg-tabs nf-seg-2" });
+    for (const [id, label] of [
+      ["expense", "支出分类"],
+      ["income", "收入分类"]
+    ] as const) {
+      const btn = seg.createEl("button", {
+        cls: `nf-seg-tab ${this.activeType === id ? "is-active" : ""} is-${id}`,
+        text: label
+      });
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        this.activeType = id;
+        this.render();
+      });
+    }
+
+    const cats = this.service.getCategories(this.activeType);
+    const list = contentEl.createDiv({ cls: "nf-cat-mgr-list" });
+    for (const cat of cats) {
+      const row = list.createDiv({ cls: "nf-cat-mgr-row" });
+      const left = row.createDiv({ cls: "nf-cat-mgr-left" });
+      const ic = left.createDiv({ cls: "nf-cat-icon" });
+      ic.style.setProperty("--nf-cat-color", cat.color);
+      renderFinanceIcon(ic, cat.icon, "tag");
+      left.createSpan({ cls: "nf-cat-mgr-name", text: cat.name });
+
+      const right = row.createDiv({ cls: "nf-cat-mgr-actions" });
+      const editBtn = right.createEl("button", {
+        cls: "nf-icon-btn",
+        attr: { "aria-label": "编辑分类", title: "编辑名称/图标/颜色" }
+      });
+      editBtn.type = "button";
+      setIcon(editBtn, "pencil");
+      editBtn.addEventListener("click", () => {
+        new CategoryEditModal(this.app, this.service, this.activeType, cat, () => {
+          this.render();
+          this.onChanged?.();
+        }).open();
+      });
+
+      const delBtn = right.createEl("button", {
+        cls: "nf-icon-btn nf-icon-danger",
+        attr: { "aria-label": "删除分类", title: "删除分类" }
+      });
+      delBtn.type = "button";
+      setIcon(delBtn, "trash-2");
+      delBtn.addEventListener("click", async () => {
+        if (cats.length <= 1) {
+          new Notice("至少需要保留一个分类");
+          return;
+        }
+        await this.service.deleteCategory(cat.id);
+        new Notice(`已删除分类「${cat.name}」`);
+        this.render();
+        this.onChanged?.();
+      });
+    }
+
+    const actions = contentEl.createDiv({ cls: "nf-modal-actions" });
+    const right = actions.createDiv({ cls: "nf-modal-actions-right" });
+    const doneBtn = right.createEl("button", { cls: "nf-btn", text: "完成" });
+    doneBtn.type = "button";
+    doneBtn.addEventListener("click", () => this.close());
   }
 }
 

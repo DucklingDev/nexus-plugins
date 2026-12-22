@@ -15,6 +15,7 @@ import {
 import {
   AccountModal,
   BudgetModal,
+  CategoryManagerModal,
   ExchangeRatesModal,
   RecurringBillModal,
   SavingsDepositModal,
@@ -143,6 +144,17 @@ export class NexusFinanceView extends ItemView {
     nextBtn.addEventListener("click", () => {
       this.selectedMonth = shiftMonthKey(this.selectedMonth, 1);
       this.render();
+    });
+
+    // Category manager shortcut
+    const catBtn = right.createEl("button", {
+      cls: "nf-icon-btn nf-ghost-btn",
+      attr: { "aria-label": "分类管理", title: "分类管理（编辑/换图标/删除）" }
+    });
+    catBtn.type = "button";
+    setIcon(catBtn, "tags");
+    catBtn.addEventListener("click", () => {
+      new CategoryManagerModal(this.app, this.service, "expense").open();
     });
 
     // Exchange rates shortcut

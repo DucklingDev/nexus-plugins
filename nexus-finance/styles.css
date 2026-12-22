@@ -1596,6 +1596,65 @@
   color: var(--text-muted);
 }
 
+/* Category Manager Modal */
+.nf-cat-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nf-seg-tabs.nf-seg-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.nf-cat-mgr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  margin-bottom: 12px;
+}
+
+.nf-cat-mgr-list::-webkit-scrollbar {
+  display: none;
+}
+
+.nf-cat-mgr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.nf-cat-mgr-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nf-cat-mgr-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.nf-cat-mgr-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nf-modal button.nf-icon-danger:hover {
+  color: #ef4444 !important;
+  background: rgba(239, 68, 68, 0.12) !important;
+}
+
 .nf-rate-row {
   display: flex;
   align-items: center;

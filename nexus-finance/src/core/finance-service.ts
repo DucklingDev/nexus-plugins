@@ -551,6 +551,16 @@ export class FinanceService {
     return cat;
   }
 
+  async deleteCategory(id: string): Promise<void> {
+    const existing = this.categories.get(id);
+    if (!existing) return;
+    const tomb: FinanceCategory = { ...existing, deleted: true, updatedAt: Date.now() };
+    this.categories.set(id, tomb);
+    await this.persistLocal();
+    await this.pushKey(id, tomb);
+    this.emit();
+  }
+
   // --- Transactions ---
 
   getTransactions(filter?: {
