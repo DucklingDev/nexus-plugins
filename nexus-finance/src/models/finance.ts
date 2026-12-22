@@ -89,6 +89,9 @@ export interface FinanceTransaction {
   date: string; // YYYY-MM-DD
   note: string;
   tags: string[];
+  /** Snapshot of exchange rate (1 tx.currency = rateToBase * baseCurrencyAtTx) at recording time */
+  rateToBase?: number;
+  baseCurrencyAtTx?: string;
   savingGoalId?: string;
   recurringId?: string;
   createdAt: number;
@@ -152,6 +155,7 @@ export interface FinanceRecurringBill {
 export interface FinancePrefs {
   baseCurrency: string;
   exchangeRates: Record<string, number>;
+  ratesUpdatedAt?: number;
   initialized?: boolean;
   updatedAt: number;
 }

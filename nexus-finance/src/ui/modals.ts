@@ -42,6 +42,8 @@ export class TransactionModal extends Modal {
   private date: string;
   private note: string;
   private tagsStr: string;
+  private fetchingRate = false;
+  private liveRateHintEl: HTMLElement | null = null;
 
   constructor(
     app: App,
@@ -68,6 +70,49 @@ export class TransactionModal extends Modal {
   onOpen(): void {
     this.modalEl.addClass("nf-modal");
     this.render();
+    this.maybeRefreshRateSilently();
+  }
+
+  private maybeRefreshRateSilently(): void {
+    const accounts = this.service.getAccounts();
+    const fromAcc = this.service.getAccountById(this.accountId) ?? accounts[0];
+    const toAcc = this.toAccountId ? this.service.getAccountById(this.toAccountId) : undefined;
+    const baseCur = this.service.getPrefs().baseCurrency;
+    const needsRate =
+      (fromAcc && fromAcc.currency !== baseCur) ||
+      (this.type === "transfer" && fromAcc && toAcc && fromAcc.currency !== toAcc.currency);
+    if (!needsRate || this.fetchingRate) return;
+
+    this.fetchingRate = true;
+    this.updateLiveRateHint();
+    void this.service.refreshExchangeRates(false).then(({ updated }) => {
+      this.fetchingRate = false;
+      if (updated) {
+        this.render();
+      } else {
+        this.updateLiveRateHint();
+      }
+    });
+  }
+
+  private updateLiveRateHint(): void {
+    if (!this.liveRateHintEl) return;
+    const accounts = this.service.getAccounts();
+    const fromAcc = this.service.getAccountById(this.accountId) ?? accounts[0];
+    const fromCur = fromAcc?.currency ?? this.service.getPrefs().baseCurrency;
+    const baseCur = this.service.getPrefs().baseCurrency;
+    const rate = this.service.getExchangeRate(fromCur, baseCur);
+    const amt = Number(this.amountStr) || 0;
+    const converted = amt > 0 ? convertCurrency(amt, fromCur, baseCur, this.service.getPrefs().exchangeRates) : 0;
+    const sym = getCurrencySymbol(baseCur);
+    const textEl = this.liveRateHintEl.querySelector(".nf-live-rate-text");
+    if (textEl) {
+      textEl.textContent = this.fetchingRate
+        ? `正在获取 ${fromCur} 实时汇率...`
+        : amt > 0
+          ? `实时汇率 1 ${fromCur} ≈ ${rate} ${baseCur} · 折合 ${sym}${converted.toFixed(2)}`
+          : `实时汇率 1 ${fromCur} ≈ ${rate} ${baseCur}`;
+    }
   }
 
   private render(): void {
@@ -118,7 +163,34 @@ export class TransactionModal extends Modal {
     amtInput.value = this.amountStr;
     amtInput.addEventListener("input", () => {
       this.amountStr = amtInput.value;
+      this.updateLiveRateHint();
     });
+
+    // Live exchange rate strip when recording in foreign currency
+    const baseCur = this.service.getPrefs().baseCurrency;
+    this.liveRateHintEl = null;
+    if (fromCur !== baseCur) {
+      const rateBar = contentEl.createDiv({ cls: "nf-live-rate-bar" });
+      rateBar.createSpan({ cls: "nf-live-rate-text" });
+      const refreshBtn = rateBar.createEl("button", { cls: "nf-link-btn", text: "刷新实时汇率" });
+      refreshBtn.type = "button";
+      refreshBtn.addEventListener("click", async () => {
+        if (this.fetchingRate) return;
+        this.fetchingRate = true;
+        this.updateLiveRateHint();
+        const res = await this.service.refreshExchangeRates(true);
+        this.fetchingRate = false;
+        if (res.updated) {
+          new Notice("已更新实时汇率");
+          this.render();
+        } else {
+          new Notice("获取实时汇率失败，继续使用当前汇率");
+          this.updateLiveRateHint();
+        }
+      });
+      this.liveRateHintEl = rateBar;
+      this.updateLiveRateHint();
+    }
 
     // Account row
     const accRow = contentEl.createDiv({ cls: "nf-form-grid" });
@@ -135,6 +207,7 @@ export class TransactionModal extends Modal {
     accSel.addEventListener("change", () => {
       this.accountId = accSel.value;
       this.render();
+      this.maybeRefreshRateSilently();
     });
 
     if (this.type === "transfer") {
@@ -1102,6 +1175,7 @@ export class RecurringBillModal extends Modal {
 export class ExchangeRatesModal extends Modal {
   private baseCurrency: string;
   private rates: Record<string, number>;
+  private fetching = false;
 
   constructor(app: App, private readonly service: FinanceService) {
     super(app);
@@ -1114,7 +1188,28 @@ export class ExchangeRatesModal extends Modal {
     this.modalEl.addClass("nf-modal");
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h3", { text: "主币种与汇率设置" });
+
+    const head = contentEl.createDiv({ cls: "nf-rates-modal-head" });
+    head.createEl("h3", { text: "主币种与汇率设置" });
+    const fetchBtn = head.createEl("button", {
+      cls: "nf-btn nf-btn-sm nf-btn-primary",
+      text: this.fetching ? "获取中..." : "获取实时汇率"
+    });
+    fetchBtn.type = "button";
+    fetchBtn.disabled = this.fetching;
+    fetchBtn.addEventListener("click", async () => {
+      this.fetching = true;
+      this.onOpen();
+      const res = await this.service.refreshExchangeRates(true);
+      this.fetching = false;
+      if (res.updated) {
+        this.rates = { ...res.rates };
+        new Notice("已拉取最新实时汇率");
+      } else {
+        new Notice("获取实时汇率失败，请检查网络");
+      }
+      this.onOpen();
+    });
 
     const baseField = contentEl.createDiv({ cls: "nf-field" });
     baseField.createEl("label", { text: "统计主币种（总资产、月度收支、预算将换算为此币种）" });
@@ -1127,8 +1222,12 @@ export class ExchangeRatesModal extends Modal {
       this.baseCurrency = baseSel.value;
     });
 
+    const updatedAt = this.service.getPrefs().ratesUpdatedAt;
+    const updatedLabel = updatedAt
+      ? `上次自动/手动更新：${new Date(updatedAt).toLocaleString("zh-CN", { hour12: false })}`
+      : "记账时会自动拉取最新实时汇率";
     const ratesTitle = contentEl.createDiv({ cls: "nf-rates-subtitle" });
-    ratesTitle.setText("汇率换算（1 单位外币 ≈ 多少人民币 CNY）");
+    ratesTitle.setText(`汇率换算（1 单位外币 ≈ 多少人民币 CNY） · ${updatedLabel}`);
 
     const grid = contentEl.createDiv({ cls: "nf-rates-grid" });
     for (const c of SUPPORTED_CURRENCIES) {

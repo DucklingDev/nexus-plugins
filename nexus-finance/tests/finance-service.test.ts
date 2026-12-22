@@ -241,4 +241,42 @@ describe("Nexus Finance V1.0", () => {
     expect(txsB.some((t) => t.id === created.id && t.amount === 42.5)).toBe(true);
     expect(txsB.some((t) => t.id === "tx-bad")).toBe(false);
   });
+
+  it("fetches live exchange rates and snapshots historical rate per transaction", async () => {
+    const svc = new FinanceService({
+      ...createMemoryHost(),
+      fetchLiveRates: async () => ({ CNY: 1, USD: 7.35, JPY: 0.05 })
+    });
+    await svc.init();
+
+    const res = await svc.refreshExchangeRates(true);
+    expect(res.updated).toBe(true);
+    expect(svc.getExchangeRate("USD", "CNY")).toBe(7.35);
+
+    const usdAcc = await svc.saveAccount({
+      name: "USD Card",
+      type: "bank",
+      currency: "USD",
+      initialBalance: 500,
+      color: "#3b82f6",
+      icon: "landmark",
+      includeInNetWorth: true
+    });
+
+    await svc.saveTransaction({
+      type: "expense",
+      amount: 10,
+      currency: "USD",
+      accountId: usdAcc.id,
+      categoryId: "cat-exp-food",
+      date: "2026-12-22",
+      note: "Lunch",
+      tags: []
+    });
+
+    // Later exchange rate changes, but historical month summary keeps the 7.35 snapshot
+    await svc.updatePrefs({ exchangeRates: { USD: 8.0 } });
+    const summary = svc.getMonthSummary("2026-12");
+    expect(summary.expense).toBe(73.5);
+  });
 });

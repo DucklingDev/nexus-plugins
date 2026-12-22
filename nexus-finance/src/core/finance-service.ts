@@ -46,6 +46,8 @@ export interface FinanceServiceHost {
   loadLocalSnapshot(): Promise<FinanceSnapshot | null>;
   saveLocalSnapshot(snapshot: FinanceSnapshot): Promise<void>;
   getNexusSdk?: () => NexusSdkLike | null;
+  /** Returns map of currencyCode -> CNY value of 1 unit of that currency */
+  fetchLiveRates?: () => Promise<Record<string, number> | null>;
 }
 
 const NAMESPACE = "nexus-finance";
@@ -374,6 +376,7 @@ export class FinanceService {
   async updatePrefs(patch: {
     baseCurrency?: string;
     exchangeRates?: Record<string, number>;
+    ratesUpdatedAt?: number;
   }): Promise<void> {
     this.prefs = {
       ...this.prefs,
@@ -383,12 +386,51 @@ export class FinanceService {
         ...this.prefs.exchangeRates,
         ...(patch.exchangeRates ?? {})
       },
+      ratesUpdatedAt: patch.ratesUpdatedAt ?? this.prefs.ratesUpdatedAt,
       initialized: true,
       updatedAt: Date.now()
     };
     await this.persistLocal();
     await this.pushKey("prefs", this.prefs);
     this.emit();
+  }
+
+  async refreshExchangeRates(force = false): Promise<{ updated: boolean; rates: Record<string, number> }> {
+    const TEN_MIN = 10 * 60 * 1000;
+    const now = Date.now();
+    if (!force && this.prefs.ratesUpdatedAt && now - this.prefs.ratesUpdatedAt < TEN_MIN) {
+      return { updated: false, rates: this.getPrefs().exchangeRates };
+    }
+    if (!this.host.fetchLiveRates) {
+      return { updated: false, rates: this.getPrefs().exchangeRates };
+    }
+    try {
+      const fetched = await this.host.fetchLiveRates();
+      if (!fetched || Object.keys(fetched).length === 0) {
+        return { updated: false, rates: this.getPrefs().exchangeRates };
+      }
+      const merged: Record<string, number> = {
+        ...DEFAULT_EXCHANGE_RATES,
+        ...this.prefs.exchangeRates,
+        ...fetched,
+        CNY: 1
+      };
+      await this.updatePrefs({ exchangeRates: merged, ratesUpdatedAt: now });
+      return { updated: true, rates: merged };
+    } catch {
+      return { updated: false, rates: this.getPrefs().exchangeRates };
+    }
+  }
+
+  getExchangeRate(fromCurrency: string, toCurrency: string): number {
+    const from = fromCurrency.toUpperCase();
+    const to = toCurrency.toUpperCase();
+    if (from === to) return 1;
+    const rates = this.getPrefs().exchangeRates;
+    const fromRate = rates[from] ?? DEFAULT_EXCHANGE_RATES[from] ?? 1;
+    const toRate = rates[to] ?? DEFAULT_EXCHANGE_RATES[to] ?? 1;
+    if (toRate <= 0) return 1;
+    return Math.round((fromRate / toRate) * 10000) / 10000;
   }
 
   toBaseCurrency(amount: number, currency: string): number {
@@ -576,6 +618,11 @@ export class FinanceService {
       toAmount = convertCurrency(input.amount, currency, toCurrency, this.prefs.exchangeRates);
     }
 
+    const baseCur = this.prefs.baseCurrency.toUpperCase();
+    const rateToBase =
+      input.rateToBase ??
+      (currency !== baseCur ? this.getExchangeRate(currency, baseCur) : 1);
+
     const tx: FinanceTransaction = {
       id: existing?.id ?? createId("tx"),
       type: input.type,
@@ -590,6 +637,8 @@ export class FinanceService {
       date: input.date || todayDateKey(),
       note: (input.note ?? "").trim(),
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
+      rateToBase,
+      baseCurrencyAtTx: input.baseCurrencyAtTx ?? baseCur,
       savingGoalId: input.savingGoalId,
       recurringId: input.recurringId,
       createdAt: existing?.createdAt ?? now,
@@ -624,20 +673,22 @@ export class FinanceService {
     const incMap = new Map<string, { amount: number; count: number }>();
 
     for (const tx of txs) {
+      const txInBase =
+        tx.rateToBase && tx.baseCurrencyAtTx === this.prefs.baseCurrency
+          ? roundMoney(tx.amount * tx.rateToBase)
+          : this.toBaseCurrency(tx.amount, tx.currency);
       if (tx.type === "expense") {
-        const val = this.toBaseCurrency(tx.amount, tx.currency);
-        expense += val;
+        expense += txInBase;
         const cid = tx.categoryId ?? "cat-exp-other";
         const cur = expMap.get(cid) ?? { amount: 0, count: 0 };
-        cur.amount += val;
+        cur.amount += txInBase;
         cur.count += 1;
         expMap.set(cid, cur);
       } else if (tx.type === "income") {
-        const val = this.toBaseCurrency(tx.amount, tx.currency);
-        income += val;
+        income += txInBase;
         const cid = tx.categoryId ?? "cat-inc-other";
         const cur = incMap.get(cid) ?? { amount: 0, count: 0 };
-        cur.amount += val;
+        cur.amount += txInBase;
         cur.count += 1;
         incMap.set(cid, cur);
       }

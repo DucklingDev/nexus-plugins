@@ -1,9 +1,55 @@
-import { Plugin } from "obsidian";
+import { Plugin, requestUrl } from "obsidian";
 import { FinanceService } from "./core/finance-service";
-import type { FinanceSnapshot } from "./models/finance";
+import { type FinanceSnapshot, SUPPORTED_CURRENCIES } from "./models/finance";
 import { NexusFinanceView, VIEW_TYPE_NEXUS_FINANCE } from "./ui/finance-view";
 import { TransactionModal } from "./ui/modals";
 import { NexusFinanceSettingTab } from "./ui/settings-tab";
+
+async function fetchLiveCnyRates(): Promise<Record<string, number> | null> {
+  const codes = SUPPORTED_CURRENCIES.map((c) => c.code);
+  const parseFromCnyBase = (ratesPerCny: Record<string, number>): Record<string, number> => {
+    const out: Record<string, number> = { CNY: 1 };
+    for (const code of codes) {
+      if (code === "CNY" || code === "USDT") continue;
+      const perCny = ratesPerCny[code];
+      if (typeof perCny === "number" && perCny > 0) {
+        out[code] = Math.round((1 / perCny) * 10000) / 10000;
+      }
+    }
+    if (out.USD) out.USDT = out.USD;
+    return out;
+  };
+
+  // Source 1: open.er-api.com (free, no key, includes HKD/SGD/CNY/USD/JPY/EUR/GBP/AUD/CAD)
+  try {
+    const res = await requestUrl({
+      url: "https://open.er-api.com/v6/latest/CNY",
+      method: "GET"
+    });
+    const json = res.json as { result?: string; rates?: Record<string, number> };
+    if (json?.rates && typeof json.rates.USD === "number") {
+      return parseFromCnyBase(json.rates);
+    }
+  } catch {
+    // fallback below
+  }
+
+  // Source 2: api.frankfurter.app (ECB rates, free, no key)
+  try {
+    const res = await requestUrl({
+      url: "https://api.frankfurter.app/latest?from=CNY",
+      method: "GET"
+    });
+    const json = res.json as { rates?: Record<string, number> };
+    if (json?.rates && typeof json.rates.USD === "number") {
+      return parseFromCnyBase(json.rates);
+    }
+  } catch {
+    // offline
+  }
+
+  return null;
+}
 
 export default class NexusFinancePlugin extends Plugin {
   service!: FinanceService;
@@ -17,10 +63,17 @@ export default class NexusFinancePlugin extends Plugin {
       },
       saveLocalSnapshot: async (snapshot) => {
         await this.saveData(snapshot);
-      }
+      },
+      fetchLiveRates: fetchLiveCnyRates
     });
 
     await this.service.init();
+
+    // Silently refresh exchange rates on startup if older than 6 hours
+    const lastUpdated = this.service.getPrefs().ratesUpdatedAt ?? 0;
+    if (Date.now() - lastUpdated > 6 * 60 * 60 * 1000) {
+      void this.service.refreshExchangeRates(true);
+    }
 
     this.registerDomEvent(window, "nexus-sdk-ready" as keyof WindowEventMap, () => {
       if (this.service.tryAttachSdk()) {
