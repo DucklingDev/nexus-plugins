@@ -17,9 +17,11 @@ import {
   type FinanceTransaction,
   type MonthSummary,
   type MonthlyTrendPoint,
+  type NetWorthHistoryPoint,
   type NetWorthSummary,
   type RecurringFrequency,
   type TransactionType,
+  type YearSummary,
   advanceRecurringDate,
   convertCurrency,
   createId,
@@ -634,6 +636,8 @@ export class FinanceService {
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
       rateToBase,
       baseCurrencyAtTx: input.baseCurrencyAtTx ?? baseCur,
+      receiptPath: input.receiptPath?.trim() || undefined,
+      linkedNotePath: input.linkedNotePath?.trim() || undefined,
       savingGoalId: input.savingGoalId,
       recurringId: input.recurringId,
       createdAt: existing?.createdAt ?? now,
@@ -740,6 +744,120 @@ export class FinanceService {
         balance: sum.balance
       });
     }
+    return out;
+  }
+
+  getYearSummary(year: number): YearSummary {
+    const prefix = `${year}-`;
+    const baseCur = this.prefs.baseCurrency;
+    const months: MonthlyTrendPoint[] = [];
+    let totalExpense = 0;
+    let totalIncome = 0;
+    let txCount = 0;
+    const expMap = new Map<string, { amount: number; count: number }>();
+
+    for (let m = 1; m <= 12; m++) {
+      const mk = `${year}-${String(m).padStart(2, "0")}`;
+      const sum = this.getMonthSummary(mk);
+      months.push({
+        monthKey: mk,
+        label: `${m}月`,
+        expense: sum.expense,
+        income: sum.income,
+        balance: sum.balance
+      });
+      totalExpense += sum.expense;
+      totalIncome += sum.income;
+      txCount += sum.count;
+    }
+
+    for (const tx of this.transactions.values()) {
+      if (tx.deleted || tx.type !== "expense" || !tx.date.startsWith(prefix)) continue;
+      const val =
+        tx.rateToBase && tx.baseCurrencyAtTx === baseCur
+          ? roundMoney(tx.amount * tx.rateToBase)
+          : this.toBaseCurrency(tx.amount, tx.currency);
+      const cid = tx.categoryId ?? "cat-exp-other";
+      const cur = expMap.get(cid) ?? { amount: 0, count: 0 };
+      cur.amount += val;
+      cur.count += 1;
+      expMap.set(cid, cur);
+    }
+
+    totalExpense = roundMoney(totalExpense);
+    totalIncome = roundMoney(totalIncome);
+    const netBalance = roundMoney(totalIncome - totalExpense);
+    const savingsRate =
+      totalIncome > 0 ? Math.max(0, Math.round((netBalance / totalIncome) * 100)) : 0;
+
+    const topExpenseCategories: CategoryBreakdownItem[] = Array.from(expMap.entries())
+      .map(([categoryId, stats]) => {
+        const cat = this.getCategoryById(categoryId);
+        return {
+          categoryId,
+          name: cat?.name ?? "未分类",
+          icon: cat?.icon ?? "tag",
+          color: cat?.color ?? "#64748b",
+          amount: roundMoney(stats.amount),
+          percent: totalExpense > 0 ? Math.round((stats.amount / totalExpense) * 1000) / 10 : 0,
+          count: stats.count
+        };
+      })
+      .sort((a, b) => b.amount - a.amount);
+
+    return {
+      year,
+      baseCurrency: baseCur,
+      totalExpense,
+      totalIncome,
+      netBalance,
+      savingsRate,
+      txCount,
+      months,
+      topExpenseCategories
+    };
+  }
+
+  getNetWorthHistory(
+    monthsCount = 12,
+    endMonthKey = todayDateKey().slice(0, 7)
+  ): NetWorthHistoryPoint[] {
+    const accounts = this.getAccounts(false).filter((a) => a.includeInNetWorth);
+    const allTxs = Array.from(this.transactions.values()).filter((t) => !t.deleted);
+    const out: NetWorthHistoryPoint[] = [];
+
+    for (let i = monthsCount - 1; i >= 0; i--) {
+      const mk = shiftMonthKey(endMonthKey, -i);
+      const cutoff = `${mk}-31`;
+      let assets = 0;
+      let liabilities = 0;
+
+      for (const acc of accounts) {
+        let bal = acc.initialBalance;
+        for (const tx of allTxs) {
+          if (tx.date > cutoff) continue;
+          if (tx.type === "income" && tx.accountId === acc.id) bal += tx.amount;
+          else if (tx.type === "expense" && tx.accountId === acc.id) bal -= tx.amount;
+          else if (tx.type === "transfer") {
+            if (tx.accountId === acc.id) bal -= tx.amount + (tx.fee ?? 0);
+            if (tx.toAccountId === acc.id) bal += tx.toAmount ?? tx.amount;
+          }
+        }
+        const inBase = this.toBaseCurrency(roundMoney(bal), acc.currency);
+        if (inBase >= 0) assets += inBase;
+        else liabilities += Math.abs(inBase);
+      }
+
+      const mNum = Number(mk.split("-")[1]);
+      out.push({
+        monthKey: mk,
+        label: `${mNum}月`,
+        assets: roundMoney(assets),
+        liabilities: roundMoney(liabilities),
+        netWorth: roundMoney(assets - liabilities)
+      });
+    }
+
     return out;
   }
 

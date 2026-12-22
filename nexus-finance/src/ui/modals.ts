@@ -1,5 +1,6 @@
-import { type App, Modal, Notice, setIcon } from "obsidian";
+import { type App, Modal, Notice, TFile, setIcon } from "obsidian";
 import type { FinanceService } from "../core/finance-service";
+import { compressReceiptImage } from "../models/icons";
 import { renderFinanceIcon, renderIconPicker } from "./icon-picker";
 import {
   ACCOUNT_TYPE_META,
@@ -44,8 +45,11 @@ export class TransactionModal extends Modal {
   private date: string;
   private note: string;
   private tagsStr: string;
+  private receiptPath: string;
+  private linkedNotePath: string;
   private fetchingRate = false;
   private liveRateHintEl: HTMLElement | null = null;
+  private pasteHandler: ((e: ClipboardEvent) => void) | null = null;
 
   constructor(
     app: App,
@@ -67,12 +71,59 @@ export class TransactionModal extends Modal {
     this.date = existing?.date ?? todayDateKey();
     this.note = existing?.note ?? "";
     this.tagsStr = existing?.tags?.join(" ") ?? "";
+    this.receiptPath = existing?.receiptPath ?? "";
+    this.linkedNotePath = existing?.linkedNotePath ?? "";
   }
 
   onOpen(): void {
     this.modalEl.addClass("nf-modal");
+    this.pasteHandler = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void this.handleReceiptFile(file);
+            break;
+          }
+        }
+      }
+    };
+    this.modalEl.addEventListener("paste", this.pasteHandler);
     this.render();
     this.maybeRefreshRateSilently();
+  }
+
+  onClose(): void {
+    if (this.pasteHandler) {
+      this.modalEl.removeEventListener("paste", this.pasteHandler);
+      this.pasteHandler = null;
+    }
+  }
+
+  private async handleReceiptFile(file: File): Promise<void> {
+    try {
+      const { bytes, ext } = await compressReceiptImage(file, 1280);
+      const folder = "Nexus/Finance/Receipts";
+      if (!(await this.app.vault.adapter.exists("Nexus"))) {
+        await this.app.vault.adapter.mkdir("Nexus");
+      }
+      if (!(await this.app.vault.adapter.exists("Nexus/Finance"))) {
+        await this.app.vault.adapter.mkdir("Nexus/Finance");
+      }
+      if (!(await this.app.vault.adapter.exists(folder))) {
+        await this.app.vault.adapter.mkdir(folder);
+      }
+      const path = `${folder}/receipt-${Date.now().toString(36)}.${ext}`;
+      await this.app.vault.adapter.writeBinary(path, bytes);
+      this.receiptPath = path;
+      new Notice(`小票已保存（${Math.max(1, Math.round(bytes.byteLength / 1024))} KB）`);
+      this.render();
+    } catch {
+      new Notice("保存小票图片失败");
+    }
   }
 
   private maybeRefreshRateSilently(): void {
@@ -355,6 +406,84 @@ export class TransactionModal extends Modal {
       this.tagsStr = tagInput.value;
     });
 
+    // Receipt / Invoice Photo & Linked Obsidian Note
+    const attachRow = contentEl.createDiv({ cls: "nf-form-grid" });
+
+    // Receipt uploader
+    const receiptField = attachRow.createDiv({ cls: "nf-field" });
+    receiptField.createEl("label", { text: "小票 / 发票附图（支持粘贴图片）" });
+    const receiptBox = receiptField.createDiv({ cls: "nf-receipt-box" });
+    const fileInp = receiptBox.createEl("input", {
+      type: "file",
+      attr: { accept: "image/*" }
+    });
+    fileInp.style.display = "none";
+    fileInp.addEventListener("change", () => {
+      const f = fileInp.files?.[0];
+      if (f) void this.handleReceiptFile(f);
+    });
+
+    if (this.receiptPath) {
+      const thumbWrap = receiptBox.createDiv({ cls: "nf-receipt-thumb-wrap" });
+      const img = thumbWrap.createEl("img", {
+        cls: "nf-receipt-thumb",
+        attr: { src: this.app.vault.adapter.getResourcePath(this.receiptPath), alt: "小票" }
+      });
+      img.addEventListener("click", () => {
+        new ReceiptPreviewModal(this.app, this.receiptPath).open();
+      });
+      const rBtns = thumbWrap.createDiv({ cls: "nf-receipt-btns" });
+      const chgBtn = rBtns.createEl("button", { cls: "nf-btn nf-btn-sm", text: "更换" });
+      chgBtn.type = "button";
+      chgBtn.addEventListener("click", () => fileInp.click());
+      const rmBtn = rBtns.createEl("button", { cls: "nf-btn nf-btn-sm nf-btn-danger", text: "移除" });
+      rmBtn.type = "button";
+      rmBtn.addEventListener("click", () => {
+        this.receiptPath = "";
+        this.render();
+      });
+    } else {
+      const pickBtn = receiptBox.createEl("button", { cls: "nf-btn nf-btn-sm", text: "+ 上传小票 / Ctrl+V 粘贴" });
+      pickBtn.type = "button";
+      pickBtn.addEventListener("click", () => fileInp.click());
+    }
+
+    // Linked Obsidian Note picker
+    const noteLinkField = attachRow.createDiv({ cls: "nf-field" });
+    noteLinkField.createEl("label", { text: "关联 Obsidian 笔记（可选）" });
+    const noteLinkWrap = noteLinkField.createDiv({ cls: "nf-note-link-wrap" });
+    const listId = `nf-note-datalist-${Date.now()}`;
+    const noteLinkInput = noteLinkWrap.createEl("input", {
+      cls: "nf-input",
+      type: "text",
+      attr: { list: listId, placeholder: "输入笔记名搜索..." }
+    });
+    noteLinkInput.value = this.linkedNotePath;
+    noteLinkInput.addEventListener("input", () => {
+      this.linkedNotePath = noteLinkInput.value.trim();
+    });
+    const datalist = noteLinkWrap.createEl("datalist", { attr: { id: listId } });
+    for (const f of this.app.vault.getMarkdownFiles().slice(0, 300)) {
+      datalist.createEl("option", { attr: { value: f.path } });
+    }
+    if (this.linkedNotePath) {
+      const openBtn = noteLinkWrap.createEl("button", {
+        cls: "nf-icon-btn",
+        attr: { title: "打开关联笔记", "aria-label": "打开关联笔记" }
+      });
+      openBtn.type = "button";
+      setIcon(openBtn, "external-link");
+      openBtn.addEventListener("click", () => {
+        const target = this.app.vault.getAbstractFileByPath(this.linkedNotePath);
+        if (target instanceof TFile) {
+          void this.app.workspace.getLeaf("tab").openFile(target);
+          this.close();
+        } else {
+          new Notice("未找到该笔记文件");
+        }
+      });
+    }
+
     // Actions
     const actions = contentEl.createDiv({ cls: "nf-modal-actions" });
     if (this.existing) {
@@ -407,7 +536,9 @@ export class TransactionModal extends Modal {
         categoryId: this.type === "transfer" ? undefined : this.categoryId,
         date: this.date,
         note: this.note,
-        tags
+        tags,
+        receiptPath: this.receiptPath || undefined,
+        linkedNotePath: this.linkedNotePath || undefined
       });
       new Notice(this.existing ? "已更新账单" : "记账成功");
       this.close();
@@ -1435,5 +1566,25 @@ export class ExchangeRatesModal extends Modal {
       new Notice("主币种与汇率已保存");
       this.close();
     });
+  }
+}
+
+export class ReceiptPreviewModal extends Modal {
+  constructor(app: App, private readonly receiptPath: string) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.modalEl.addClass("nf-modal");
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "小票 / 发票预览" });
+    const imgWrap = contentEl.createDiv({ cls: "nf-receipt-preview-wrap" });
+    imgWrap.createEl("img", {
+      cls: "nf-receipt-preview-img",
+      attr: { src: this.app.vault.adapter.getResourcePath(this.receiptPath), alt: "小票" }
+    });
+    const pathEl = contentEl.createDiv({ cls: "nf-receipt-preview-path", text: this.receiptPath });
+    pathEl.setAttribute("title", this.receiptPath);
   }
 }

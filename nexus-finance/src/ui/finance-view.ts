@@ -1,9 +1,10 @@
-import { ItemView, Notice, Platform, type WorkspaceLeaf, setIcon } from "obsidian";
+import { ItemView, Notice, Platform, TFile, type WorkspaceLeaf, setIcon } from "obsidian";
 import type { FinanceService } from "../core/finance-service";
 import { renderFinanceIcon } from "./icon-picker";
 import {
   ACCOUNT_TYPE_META,
   type FinanceTransaction,
+  type NetWorthHistoryPoint,
   type TransactionType,
   daysUntilDate,
   formatMoney,
@@ -17,6 +18,7 @@ import {
   BudgetModal,
   CategoryManagerModal,
   ExchangeRatesModal,
+  ReceiptPreviewModal,
   RecurringBillModal,
   SavingsDepositModal,
   SavingsGoalModal,
@@ -29,6 +31,8 @@ type FinanceTab = "ledger" | "accounts" | "budgets" | "savings" | "analytics";
 
 export class NexusFinanceView extends ItemView {
   private activeTab: FinanceTab = "ledger";
+  private analyticsMode: "month" | "year" = "month";
+  private selectedYear = new Date().getFullYear();
   private selectedMonth = todayDateKey().slice(0, 7);
   private filterType: TransactionType | "all" = "all";
   private filterAccountId = "";
@@ -421,6 +425,28 @@ export class NexusFinanceView extends ItemView {
         for (const tag of tx.tags) {
           metaLine.createSpan({ cls: "nf-tx-tag", text: `#${tag}` });
         }
+        if (tx.receiptPath) {
+          const rPill = metaLine.createEl("button", { cls: "nf-tx-attach-pill", text: "🧾 小票" });
+          rPill.type = "button";
+          rPill.addEventListener("click", (e) => {
+            e.stopPropagation();
+            new ReceiptPreviewModal(this.app, tx.receiptPath!).open();
+          });
+        }
+        if (tx.linkedNotePath) {
+          const noteName = tx.linkedNotePath.split("/").pop()?.replace(/\.md$/i, "") ?? tx.linkedNotePath;
+          const nPill = metaLine.createEl("button", { cls: "nf-tx-attach-pill", text: `📄 ${noteName}` });
+          nPill.type = "button";
+          nPill.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const file = this.app.vault.getAbstractFileByPath(tx.linkedNotePath!);
+            if (file instanceof TFile) {
+              void this.app.workspace.getLeaf("tab").openFile(file);
+            } else {
+              new Notice("未找到关联的笔记文件");
+            }
+          });
+        }
 
         const amtCol = row.createDiv({ cls: "nf-tx-amt-col" });
         const signAmt = tx.type === "expense" ? -tx.amount : tx.amount;
@@ -716,72 +742,67 @@ export class NexusFinanceView extends ItemView {
     }
   }
 
-  // --- Tab 5: Analytics & Recurring Bills ---
+  // --- Tab 5: Analytics, Annual Report, Net Worth Curve & Recurring Bills ---
 
   private renderAnalyticsTab(parent: HTMLElement): void {
-    const summary = this.service.getMonthSummary(this.selectedMonth);
-    const trend = this.service.getMonthlyTrend(6, this.selectedMonth);
-    const cur = summary.baseCurrency;
-
-    const topGrid = parent.createDiv({ cls: "nf-analytics-grid" });
-
-    // Card 1: Expense Breakdown Donut Chart
-    const donutCard = topGrid.createDiv({ cls: "nf-panel-card" });
-    donutCard.createDiv({
-      cls: "nf-panel-title",
-      text: `${formatMonthLabel(this.selectedMonth)} 支出分类占比`
-    });
-    if (summary.expenseByCategory.length === 0) {
-      donutCard.createDiv({ cls: "nf-empty-sub", text: "本月暂无支出数据" });
-    } else {
-      const donutLayout = donutCard.createDiv({ cls: "nf-donut-layout" });
-      this.renderDonutSvg(donutLayout, summary.expenseByCategory, formatMoney(summary.expense, cur));
-
-      const legend = donutLayout.createDiv({ cls: "nf-donut-legend" });
-      for (const item of summary.expenseByCategory.slice(0, 8)) {
-        const row = legend.createDiv({ cls: "nf-legend-row" });
-        const dot = row.createSpan({ cls: "nf-legend-dot" });
-        dot.style.backgroundColor = item.color;
-        row.createSpan({ cls: "nf-legend-name", text: `${item.name} (${item.count}笔)` });
-        row.createSpan({ cls: "nf-legend-pct", text: `${item.percent}%` });
-        row.createSpan({ cls: "nf-legend-val", text: formatMoney(item.amount, cur) });
-      }
-    }
-
-    // Card 2: 6-Month Income vs Expense Trend
-    const trendCard = topGrid.createDiv({ cls: "nf-panel-card" });
-    const trendHead = trendCard.createDiv({ cls: "nf-panel-head" });
-    trendHead.createDiv({ cls: "nf-panel-title", text: "近 6 个月收支趋势" });
-    const trendLegend = trendHead.createDiv({ cls: "nf-trend-legend" });
-    trendLegend.createSpan({ cls: "nf-tl-item is-income", text: "收入" });
-    trendLegend.createSpan({ cls: "nf-tl-item is-expense", text: "支出" });
-
-    const maxVal = Math.max(
-      1,
-      ...trend.map((p) => Math.max(p.expense, p.income))
-    );
-    const chart = trendCard.createDiv({ cls: "nf-trend-chart" });
-    for (const p of trend) {
-      const col = chart.createDiv({
-        cls: `nf-trend-col ${p.monthKey === this.selectedMonth ? "is-current" : ""}`
+    // Mode switcher bar: Monthly vs Annual
+    const modeBar = parent.createDiv({ cls: "nf-section-bar" });
+    const modeSeg = modeBar.createDiv({ cls: "nf-analytics-mode-seg" });
+    for (const [id, label] of [
+      ["month", "月度统计"],
+      ["year", "年度总结"]
+    ] as const) {
+      const btn = modeSeg.createEl("button", {
+        cls: `nf-mode-btn ${this.analyticsMode === id ? "is-active" : ""}`,
+        text: label
       });
-      const bars = col.createDiv({ cls: "nf-trend-bars" });
-      const incBar = bars.createDiv({ cls: "nf-trend-bar is-income" });
-      incBar.style.height = `${Math.max(4, Math.round((p.income / maxVal) * 100))}%`;
-      incBar.setAttribute("title", `${p.label} 收入 ${formatMoney(p.income, cur)}`);
-
-      const expBar = bars.createDiv({ cls: "nf-trend-bar is-expense" });
-      expBar.style.height = `${Math.max(4, Math.round((p.expense / maxVal) * 100))}%`;
-      expBar.setAttribute("title", `${p.label} 支出 ${formatMoney(p.expense, cur)}`);
-
-      col.createDiv({ cls: "nf-trend-label", text: p.label });
-      col.addEventListener("click", () => {
-        this.selectedMonth = p.monthKey;
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        if (this.analyticsMode === id) return;
+        this.analyticsMode = id;
         this.render();
       });
     }
 
-    // Card 3: Recurring Fixed Bills Manager
+    if (this.analyticsMode === "year") {
+      const yearNav = modeBar.createDiv({ cls: "nf-month-nav" });
+      const prevY = yearNav.createEl("button", { cls: "nf-icon-btn", attr: { "aria-label": "上一年" } });
+      prevY.type = "button";
+      setIcon(prevY, "chevron-left");
+      prevY.addEventListener("click", () => {
+        this.selectedYear -= 1;
+        this.render();
+      });
+      yearNav.createSpan({ cls: "nf-month-label", text: `${this.selectedYear}年` });
+      const nextY = yearNav.createEl("button", { cls: "nf-icon-btn", attr: { "aria-label": "下一年" } });
+      nextY.type = "button";
+      setIcon(nextY, "chevron-right");
+      nextY.addEventListener("click", () => {
+        this.selectedYear += 1;
+        this.render();
+      });
+
+      this.renderAnnualReportSection(parent);
+    } else {
+      this.renderMonthlyAnalyticsSection(parent);
+    }
+
+    // Net Worth 12-Month Growth Curve (shown in both modes)
+    const nwHistory = this.service.getNetWorthHistory(12, this.selectedMonth);
+    const cur = this.service.getPrefs().baseCurrency;
+    const nwCard = parent.createDiv({ cls: "nf-panel-card" });
+    const nwHead = nwCard.createDiv({ cls: "nf-panel-head" });
+    nwHead.createDiv({ cls: "nf-panel-title", text: `近 12 个月净资产走势 (${cur})` });
+    const latestNw = nwHistory[nwHistory.length - 1]?.netWorth ?? 0;
+    const firstNw = nwHistory[0]?.netWorth ?? 0;
+    const deltaNw = roundMoney(latestNw - firstNw);
+    nwHead.createSpan({
+      cls: `nf-status-badge ${deltaNw >= 0 ? "is-safe" : "is-over"}`,
+      text: `12个月变化 ${formatMoney(deltaNw, cur, true)}`
+    });
+    this.renderNetWorthLineSvg(nwCard, nwHistory, cur);
+
+    // Recurring Fixed Bills Manager
     const recCard = parent.createDiv({ cls: "nf-panel-card" });
     const recHead = recCard.createDiv({ cls: "nf-panel-head" });
     recHead.createDiv({ cls: "nf-panel-title", text: "周期固定账单与订阅提醒" });
@@ -824,6 +845,216 @@ export class NexusFinanceView extends ItemView {
         editBtn.addEventListener("click", () => new RecurringBillModal(this.app, this.service, bill).open());
       }
     }
+  }
+
+  private renderMonthlyAnalyticsSection(parent: HTMLElement): void {
+    const summary = this.service.getMonthSummary(this.selectedMonth);
+    const trend = this.service.getMonthlyTrend(6, this.selectedMonth);
+    const cur = summary.baseCurrency;
+
+    const topGrid = parent.createDiv({ cls: "nf-analytics-grid" });
+
+    // Card 1: Expense Breakdown Donut Chart
+    const donutCard = topGrid.createDiv({ cls: "nf-panel-card" });
+    donutCard.createDiv({
+      cls: "nf-panel-title",
+      text: `${formatMonthLabel(this.selectedMonth)} 支出分类占比`
+    });
+    if (summary.expenseByCategory.length === 0) {
+      donutCard.createDiv({ cls: "nf-empty-sub", text: "本月暂无支出数据" });
+    } else {
+      const donutLayout = donutCard.createDiv({ cls: "nf-donut-layout" });
+      this.renderDonutSvg(donutLayout, summary.expenseByCategory, formatMoney(summary.expense, cur));
+
+      const legend = donutLayout.createDiv({ cls: "nf-donut-legend" });
+      for (const item of summary.expenseByCategory.slice(0, 8)) {
+        const row = legend.createDiv({ cls: "nf-legend-row" });
+        const dot = row.createSpan({ cls: "nf-legend-dot" });
+        dot.style.backgroundColor = item.color;
+        row.createSpan({ cls: "nf-legend-name", text: `${item.name} (${item.count}笔)` });
+        row.createSpan({ cls: "nf-legend-pct", text: `${item.percent}%` });
+        row.createSpan({ cls: "nf-legend-val", text: formatMoney(item.amount, cur) });
+      }
+    }
+
+    // Card 2: 6-Month Income vs Expense Trend
+    const trendCard = topGrid.createDiv({ cls: "nf-panel-card" });
+    const trendHead = trendCard.createDiv({ cls: "nf-panel-head" });
+    trendHead.createDiv({ cls: "nf-panel-title", text: "近 6 个月收支趋势" });
+    const trendLegend = trendHead.createDiv({ cls: "nf-trend-legend" });
+    trendLegend.createSpan({ cls: "nf-tl-item is-income", text: "收入" });
+    trendLegend.createSpan({ cls: "nf-tl-item is-expense", text: "支出" });
+
+    const maxVal = Math.max(1, ...trend.map((p) => Math.max(p.expense, p.income)));
+    const chart = trendCard.createDiv({ cls: "nf-trend-chart" });
+    for (const p of trend) {
+      const col = chart.createDiv({
+        cls: `nf-trend-col ${p.monthKey === this.selectedMonth ? "is-current" : ""}`
+      });
+      const bars = col.createDiv({ cls: "nf-trend-bars" });
+      const incBar = bars.createDiv({ cls: "nf-trend-bar is-income" });
+      incBar.style.height = `${Math.max(4, Math.round((p.income / maxVal) * 100))}%`;
+      incBar.setAttribute("title", `${p.label} 收入 ${formatMoney(p.income, cur)}`);
+
+      const expBar = bars.createDiv({ cls: "nf-trend-bar is-expense" });
+      expBar.style.height = `${Math.max(4, Math.round((p.expense / maxVal) * 100))}%`;
+      expBar.setAttribute("title", `${p.label} 支出 ${formatMoney(p.expense, cur)}`);
+
+      col.createDiv({ cls: "nf-trend-label", text: p.label });
+      col.addEventListener("click", () => {
+        this.selectedMonth = p.monthKey;
+        this.render();
+      });
+    }
+  }
+
+  private renderAnnualReportSection(parent: HTMLElement): void {
+    const annual = this.service.getYearSummary(this.selectedYear);
+    const cur = annual.baseCurrency;
+
+    const kpis = parent.createDiv({ cls: "nf-kpi-grid" });
+    this.createKpiCard(kpis, `${annual.year}年总支出`, formatMoney(annual.totalExpense, cur), `共 ${annual.txCount} 笔账单`, "expense");
+    this.createKpiCard(kpis, `${annual.year}年总收入`, formatMoney(annual.totalIncome, cur), "全年度累计", "income");
+    this.createKpiCard(
+      kpis,
+      "年度净结余",
+      formatMoney(annual.netBalance, cur, true),
+      annual.netBalance >= 0 ? "年度盈余" : "年度超支",
+      annual.netBalance >= 0 ? "positive" : "expense"
+    );
+    this.createKpiCard(kpis, "年度储蓄率", `${annual.savingsRate}%`, "（收入 - 支出）/ 收入", "accent");
+
+    const grid = parent.createDiv({ cls: "nf-analytics-grid" });
+
+    // 12-Month bar chart
+    const barCard = grid.createDiv({ cls: "nf-panel-card" });
+    const head = barCard.createDiv({ cls: "nf-panel-head" });
+    head.createDiv({ cls: "nf-panel-title", text: `${annual.year}年 12 个月收支对比` });
+    const leg = head.createDiv({ cls: "nf-trend-legend" });
+    leg.createSpan({ cls: "nf-tl-item is-income", text: "收入" });
+    leg.createSpan({ cls: "nf-tl-item is-expense", text: "支出" });
+
+    const maxVal = Math.max(1, ...annual.months.map((m) => Math.max(m.expense, m.income)));
+    const chart = barCard.createDiv({ cls: "nf-trend-chart nf-trend-12" });
+    for (const p of annual.months) {
+      const col = chart.createDiv({ cls: "nf-trend-col" });
+      const bars = col.createDiv({ cls: "nf-trend-bars" });
+      const incBar = bars.createDiv({ cls: "nf-trend-bar is-income" });
+      incBar.style.height = `${Math.max(3, Math.round((p.income / maxVal) * 100))}%`;
+      incBar.setAttribute("title", `${p.label} 收入 ${formatMoney(p.income, cur)}`);
+
+      const expBar = bars.createDiv({ cls: "nf-trend-bar is-expense" });
+      expBar.style.height = `${Math.max(3, Math.round((p.expense / maxVal) * 100))}%`;
+      expBar.setAttribute("title", `${p.label} 支出 ${formatMoney(p.expense, cur)}`);
+
+      col.createDiv({ cls: "nf-trend-label", text: p.label.replace("月", "") });
+      col.addEventListener("click", () => {
+        this.selectedMonth = p.monthKey;
+        this.analyticsMode = "month";
+        this.render();
+      });
+    }
+
+    // Annual Top Expense Categories
+    const topCard = grid.createDiv({ cls: "nf-panel-card" });
+    topCard.createDiv({ cls: "nf-panel-title", text: `${annual.year}年支出分类 Top 排行` });
+    if (annual.topExpenseCategories.length === 0) {
+      topCard.createDiv({ cls: "nf-empty-sub", text: `${annual.year}年暂无支出记录` });
+    } else {
+      const list = topCard.createDiv({ cls: "nf-annual-cat-list" });
+      for (const item of annual.topExpenseCategories.slice(0, 6)) {
+        const row = list.createDiv({ cls: "nf-annual-cat-row" });
+        const topLine = row.createDiv({ cls: "nf-legend-row" });
+        const dot = topLine.createSpan({ cls: "nf-legend-dot" });
+        dot.style.backgroundColor = item.color;
+        topLine.createSpan({ cls: "nf-legend-name", text: `${item.name} (${item.count}笔)` });
+        topLine.createSpan({ cls: "nf-legend-pct", text: `${item.percent}%` });
+        topLine.createSpan({ cls: "nf-legend-val", text: formatMoney(item.amount, cur) });
+
+        const track = row.createDiv({ cls: "nf-mini-progress" });
+        const fill = track.createDiv({ cls: "nf-mini-progress-fill" });
+        fill.style.width = `${Math.min(100, item.percent)}%`;
+        fill.style.backgroundColor = item.color;
+      }
+    }
+  }
+
+  private renderNetWorthLineSvg(
+    parent: HTMLElement,
+    points: NetWorthHistoryPoint[],
+    currency: string
+  ): void {
+    if (points.length === 0) return;
+    const NS = "http://www.w3.org/2000/svg";
+    const W = 640;
+    const H = 160;
+    const padX = 28;
+    const padTop = 18;
+    const padBottom = 26;
+    const plotW = W - padX * 2;
+    const plotH = H - padTop - padBottom;
+
+    const vals = points.map((p) => p.netWorth);
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    const span = maxV - minV || 1;
+
+    const coords = points.map((p, idx) => {
+      const x = padX + (idx / Math.max(1, points.length - 1)) * plotW;
+      const y = padTop + plotH - ((p.netWorth - minV) / span) * plotH;
+      return { x, y, p };
+    });
+
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.classList.add("nf-line-svg");
+
+    // Area fill
+    const areaD =
+      `M ${coords[0]!.x} ${padTop + plotH} ` +
+      coords.map((c) => `L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(" ") +
+      ` L ${coords[coords.length - 1]!.x} ${padTop + plotH} Z`;
+    const area = document.createElementNS(NS, "path");
+    area.setAttribute("d", areaD);
+    area.setAttribute("fill", "rgba(99, 102, 241, 0.14)");
+    svg.appendChild(area);
+
+    // Line path
+    const lineD = coords
+      .map((c, idx) => `${idx === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+      .join(" ");
+    const line = document.createElementNS(NS, "path");
+    line.setAttribute("d", lineD);
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", "#6366f1");
+    line.setAttribute("stroke-width", "2.5");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(line);
+
+    // Points & month labels
+    for (const c of coords) {
+      const dot = document.createElementNS(NS, "circle");
+      dot.setAttribute("cx", c.x.toFixed(1));
+      dot.setAttribute("cy", c.y.toFixed(1));
+      dot.setAttribute("r", "3.5");
+      dot.setAttribute("fill", "#6366f1");
+      const title = document.createElementNS(NS, "title");
+      title.textContent = `${c.p.monthKey} 净资产 ${formatMoney(c.p.netWorth, currency)}`;
+      dot.appendChild(title);
+      svg.appendChild(dot);
+
+      const lbl = document.createElementNS(NS, "text");
+      lbl.setAttribute("x", c.x.toFixed(1));
+      lbl.setAttribute("y", String(H - 6));
+      lbl.setAttribute("text-anchor", "middle");
+      lbl.setAttribute("font-size", "10");
+      lbl.setAttribute("fill", "var(--text-muted)");
+      lbl.textContent = c.p.label;
+      svg.appendChild(lbl);
+    }
+
+    parent.appendChild(svg);
   }
 
   private renderDonutSvg(

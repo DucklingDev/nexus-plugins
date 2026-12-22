@@ -234,3 +234,54 @@ export function compressImageFileToIcon(file: File, size = 64): Promise<Compress
     reader.readAsDataURL(file);
   });
 }
+
+/**
+ * Compresses a receipt/invoice photo (max 1280px, WebP/JPEG) into binary bytes
+ * ready to be written into the Vault (Nexus/Finance/Receipts/...).
+ */
+export function compressReceiptImage(
+  file: File,
+  maxSide = 1280
+): Promise<{ bytes: ArrayBuffer; ext: "webp" | "jpg" }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("读取图片失败"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("解析图片失败"));
+      img.onload = () => {
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Canvas unavailable"));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const toBlob = (mime: string, q: number) =>
+          new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), mime, q));
+
+        void (async () => {
+          const webp = await toBlob("image/webp", 0.78);
+          if (webp && webp.type === "image/webp") {
+            resolve({ bytes: await webp.arrayBuffer(), ext: "webp" });
+            return;
+          }
+          const jpg = await toBlob("image/jpeg", 0.8);
+          if (jpg) {
+            resolve({ bytes: await jpg.arrayBuffer(), ext: "jpg" });
+            return;
+          }
+          reject(new Error("压缩失败"));
+        })();
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  });
+}

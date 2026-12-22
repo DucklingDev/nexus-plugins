@@ -92,6 +92,10 @@ export interface FinanceTransaction {
   /** Snapshot of exchange rate (1 tx.currency = rateToBase * baseCurrencyAtTx) at recording time */
   rateToBase?: number;
   baseCurrencyAtTx?: string;
+  /** Optional receipt/invoice image path in Vault (e.g. Nexus/Finance/Receipts/...) */
+  receiptPath?: string;
+  /** Optional linked Obsidian Markdown note path */
+  linkedNotePath?: string;
   savingGoalId?: string;
   recurringId?: string;
   createdAt: number;
@@ -205,6 +209,26 @@ export interface MonthlyTrendPoint {
   expense: number;
   income: number;
   balance: number;
+}
+
+export interface YearSummary {
+  year: number;
+  baseCurrency: string;
+  totalExpense: number;
+  totalIncome: number;
+  netBalance: number;
+  savingsRate: number;
+  txCount: number;
+  months: MonthlyTrendPoint[];
+  topExpenseCategories: CategoryBreakdownItem[];
+}
+
+export interface NetWorthHistoryPoint {
+  monthKey: string;
+  label: string;
+  netWorth: number;
+  assets: number;
+  liabilities: number;
 }
 
 export interface BudgetProgressItem {

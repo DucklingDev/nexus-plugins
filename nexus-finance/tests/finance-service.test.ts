@@ -272,4 +272,55 @@ describe("Nexus Finance V1.0", () => {
     const summary = svc.getMonthSummary("2026-12");
     expect(summary.expense).toBe(73.5);
   });
+
+  it("computes annual summary, 12-month net worth history, and stores receipt/note links", async () => {
+    const svc = new FinanceService(createMemoryHost());
+    await svc.init();
+    const acc = await svc.saveAccount({
+      name: "主卡",
+      type: "bank",
+      currency: "CNY",
+      initialBalance: 10000,
+      color: "#3b82f6",
+      icon: "landmark",
+      includeInNetWorth: true
+    });
+
+    const tx = await svc.saveTransaction({
+      type: "expense",
+      amount: 1200,
+      currency: "CNY",
+      accountId: acc.id,
+      categoryId: "cat-exp-travel",
+      date: "2026-11-15",
+      note: "机票",
+      tags: ["旅行"],
+      receiptPath: "Nexus/Finance/Receipts/r1.webp",
+      linkedNotePath: "Travel/Tokyo.md"
+    });
+    expect(tx.receiptPath).toBe("Nexus/Finance/Receipts/r1.webp");
+    expect(tx.linkedNotePath).toBe("Travel/Tokyo.md");
+
+    await svc.saveTransaction({
+      type: "income",
+      amount: 5000,
+      currency: "CNY",
+      accountId: acc.id,
+      categoryId: "cat-inc-salary",
+      date: "2026-12-10",
+      note: "工资",
+      tags: []
+    });
+
+    const annual = svc.getYearSummary(2026);
+    expect(annual.totalExpense).toBe(1200);
+    expect(annual.totalIncome).toBe(5000);
+    expect(annual.netBalance).toBe(3800);
+    expect(annual.months).toHaveLength(12);
+
+    const history = svc.getNetWorthHistory(12, "2026-12");
+    expect(history).toHaveLength(12);
+    expect(history[10]!.netWorth).toBe(8800); // 2026-11: 10000 - 1200
+    expect(history[11]!.netWorth).toBe(13800); // 2026-12: 8800 + 5000
+  });
 });
