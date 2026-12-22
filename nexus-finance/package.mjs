@@ -6,7 +6,20 @@ const name = `${id}-${version}.zip`;
 const temp = `.package-${process.pid}.zip`;
 
 try {
-  execFileSync("zip", ["-q", `../${temp}`, "main.js", "manifest.json", "styles.css"], { cwd: "dist" });
+  execFileSync(
+    "zip",
+    [
+      "-q",
+      `../${temp}`,
+      "main.js",
+      "manifest.json",
+      "styles.css",
+      "console/index.html",
+      "console/index.js",
+      "console/styles.css"
+    ],
+    { cwd: "dist" }
+  );
   renameSync(temp, name);
 } finally {
   rmSync(temp, { force: true });

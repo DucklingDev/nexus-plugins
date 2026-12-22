@@ -1,5 +1,6 @@
-import { type App, Modal, Notice, setIcon } from "obsidian";
+import { type App, Modal, Notice } from "obsidian";
 import type { FinanceService } from "../core/finance-service";
+import { renderFinanceIcon, renderIconPicker } from "./icon-picker";
 import {
   ACCOUNT_TYPE_META,
   type AccountType,
@@ -307,7 +308,7 @@ export class TransactionModal extends Modal {
         chip.type = "button";
         chip.style.setProperty("--nf-cat-color", c.color);
         const iconWrap = chip.createSpan({ cls: "nf-cat-icon" });
-        setIcon(iconWrap, c.icon);
+        renderFinanceIcon(iconWrap, c.icon, "tag");
         chip.createSpan({ cls: "nf-cat-name", text: c.name });
         chip.addEventListener("click", () => {
           this.categoryId = c.id;
@@ -406,6 +407,7 @@ export class TransactionModal extends Modal {
 
 class QuickCategoryModal extends Modal {
   private name = "";
+  private icon = "tag";
   private color = COLOR_SWATCHES[0]!;
 
   constructor(
@@ -434,16 +436,24 @@ class QuickCategoryModal extends Modal {
       this.name = input.value;
     });
 
-    const colorWrap = contentEl.createDiv({ cls: "nf-swatches" });
+    const iconField = contentEl.createDiv({ cls: "nf-field" });
+    iconField.createEl("label", { text: "选择图标 / 上传自定义图标" });
+    renderIconPicker(iconField, this.icon, (next) => {
+      this.icon = next;
+    });
+
+    const colorWrap = contentEl.createDiv({ cls: "nf-field" });
+    colorWrap.createEl("label", { text: "主题色" });
+    const swatches = colorWrap.createDiv({ cls: "nf-swatches" });
     for (const c of COLOR_SWATCHES) {
-      const sw = colorWrap.createEl("button", {
+      const sw = swatches.createEl("button", {
         cls: `nf-swatch ${this.color === c ? "is-selected" : ""}`
       });
       sw.type = "button";
       sw.style.backgroundColor = c;
       sw.addEventListener("click", () => {
         this.color = c;
-        colorWrap.querySelectorAll(".nf-swatch").forEach((el) => el.removeClass("is-selected"));
+        swatches.querySelectorAll(".nf-swatch").forEach((el) => el.removeClass("is-selected"));
         sw.addClass("is-selected");
       });
     }
@@ -463,7 +473,7 @@ class QuickCategoryModal extends Modal {
       const created = await this.service.saveCategory({
         name: this.name.trim(),
         type: this.type,
-        icon: "tag",
+        icon: this.icon,
         color: this.color
       });
       this.onCreated(created.id);
@@ -479,6 +489,7 @@ export class AccountModal extends Modal {
   private currency: string;
   private initialBalance: string;
   private creditLimit: string;
+  private icon: string;
   private color: string;
   private includeInNetWorth: boolean;
 
@@ -493,6 +504,7 @@ export class AccountModal extends Modal {
     this.currency = existing?.currency ?? service.getPrefs().baseCurrency;
     this.initialBalance = existing ? String(existing.initialBalance) : "0";
     this.creditLimit = existing?.creditLimit ? String(existing.creditLimit) : "";
+    this.icon = existing?.icon ?? ACCOUNT_TYPE_META[this.type].icon;
     this.color = existing?.color ?? ACCOUNT_TYPE_META[this.type].defaultColor;
     this.includeInNetWorth = existing?.includeInNetWorth ?? true;
   }
@@ -529,6 +541,7 @@ export class AccountModal extends Modal {
     }
     typeSel.addEventListener("change", () => {
       this.type = typeSel.value as AccountType;
+      this.icon = ACCOUNT_TYPE_META[this.type].icon;
       this.color = ACCOUNT_TYPE_META[this.type].defaultColor;
       this.render();
     });
@@ -572,6 +585,13 @@ export class AccountModal extends Modal {
         this.creditLimit = limInput.value;
       });
     }
+
+    // Icon picker
+    const iconWrap = contentEl.createDiv({ cls: "nf-field" });
+    iconWrap.createEl("label", { text: "账户图标（支持内置图标 / 表情 / 上传银行或品牌 Logo）" });
+    renderIconPicker(iconWrap, this.icon, (next) => {
+      this.icon = next;
+    });
 
     // Color swatches
     const swWrap = contentEl.createDiv({ cls: "nf-field" });
@@ -627,7 +647,7 @@ export class AccountModal extends Modal {
         initialBalance: Number(this.initialBalance) || 0,
         creditLimit: this.type === "credit" && Number(this.creditLimit) > 0 ? Number(this.creditLimit) : undefined,
         color: this.color,
-        icon: ACCOUNT_TYPE_META[this.type].icon,
+        icon: this.icon || ACCOUNT_TYPE_META[this.type].icon,
         includeInNetWorth: this.includeInNetWorth
       });
       new Notice(this.existing ? "已更新账户" : "账户已创建");
@@ -737,6 +757,7 @@ export class SavingsGoalModal extends Modal {
   private currency: string;
   private targetDate: string;
   private linkedAccountId: string;
+  private icon: string;
   private color: string;
 
   constructor(
@@ -751,6 +772,7 @@ export class SavingsGoalModal extends Modal {
     this.currency = existing?.currency ?? service.getPrefs().baseCurrency;
     this.targetDate = existing?.targetDate ?? "";
     this.linkedAccountId = existing?.linkedAccountId ?? "";
+    this.icon = existing?.icon ?? "piggy-bank";
     this.color = existing?.color ?? "#10b981";
   }
 
@@ -829,6 +851,12 @@ export class SavingsGoalModal extends Modal {
       this.linkedAccountId = accSel.value;
     });
 
+    const iconWrap = contentEl.createDiv({ cls: "nf-field" });
+    iconWrap.createEl("label", { text: "目标图标（内置 / 表情 / 上传）" });
+    renderIconPicker(iconWrap, this.icon, (next) => {
+      this.icon = next;
+    });
+
     const swWrap = contentEl.createDiv({ cls: "nf-field" });
     swWrap.createEl("label", { text: "进度条颜色" });
     const swatches = swWrap.createDiv({ cls: "nf-swatches" });
@@ -874,7 +902,7 @@ export class SavingsGoalModal extends Modal {
       await this.service.saveSavingsGoal({
         id: this.existing?.id,
         name: this.name.trim(),
-        icon: "piggy-bank",
+        icon: this.icon || "piggy-bank",
         color: this.color,
         currency: this.currency,
         targetAmount: target,

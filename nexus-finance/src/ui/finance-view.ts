@@ -1,5 +1,6 @@
 import { ItemView, Notice, Platform, type WorkspaceLeaf, setIcon } from "obsidian";
 import type { FinanceService } from "../core/finance-service";
+import { renderFinanceIcon } from "./icon-picker";
 import {
   ACCOUNT_TYPE_META,
   type FinanceTransaction,
@@ -388,7 +389,7 @@ export class NexusFinanceView extends ItemView {
         const iconBox = row.createDiv({ cls: "nf-tx-icon" });
         const iconColor = tx.type === "transfer" ? "#0ea5e9" : cat?.color ?? "#6366f1";
         iconBox.style.setProperty("--nf-cat-color", iconColor);
-        setIcon(iconBox, tx.type === "transfer" ? "arrow-left-right" : cat?.icon ?? "tag");
+        renderFinanceIcon(iconBox, tx.type === "transfer" ? "arrow-left-right" : cat?.icon, "tag");
 
         const info = row.createDiv({ cls: "nf-tx-info" });
         const titleLine = info.createDiv({ cls: "nf-tx-title" });
@@ -478,7 +479,7 @@ export class NexusFinanceView extends ItemView {
 
       const top = card.createDiv({ cls: "nf-acc-top" });
       const icWrap = top.createDiv({ cls: "nf-acc-icon" });
-      setIcon(icWrap, acc.icon || ACCOUNT_TYPE_META[acc.type].icon);
+      renderFinanceIcon(icWrap, acc.icon || ACCOUNT_TYPE_META[acc.type].icon, "wallet");
       const titleBox = top.createDiv({ cls: "nf-acc-title-box" });
       titleBox.createDiv({ cls: "nf-acc-name", text: acc.name });
       titleBox.createDiv({
@@ -549,7 +550,7 @@ export class NexusFinanceView extends ItemView {
       const left = head.createDiv({ cls: "nf-budget-left" });
       const ic = left.createSpan({ cls: "nf-budget-ic" });
       ic.style.setProperty("--nf-cat-color", item.color);
-      setIcon(ic, item.icon);
+      renderFinanceIcon(ic, item.icon, "pie-chart");
       left.createSpan({ cls: "nf-budget-name", text: item.label });
 
       const badge = head.createSpan({
@@ -638,7 +639,7 @@ export class NexusFinanceView extends ItemView {
       const head = card.createDiv({ cls: "nf-saving-head" });
       const titleWrap = head.createDiv({ cls: "nf-saving-title-wrap" });
       const ic = titleWrap.createSpan({ cls: "nf-saving-ic" });
-      setIcon(ic, "piggy-bank");
+      renderFinanceIcon(ic, g.icon, "piggy-bank");
       titleWrap.createSpan({ cls: "nf-saving-name", text: g.name });
       if (g.completed || pct >= 100) {
         titleWrap.createSpan({ cls: "nf-status-badge is-safe", text: "已达成" });
