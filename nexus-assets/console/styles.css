@@ -165,12 +165,16 @@ body {
   position: relative;
   aspect-ratio: 16 / 10;
   background: var(--surface-alt);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .media img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  padding: 12px;
+  object-fit: contain;
   display: block;
 }
 

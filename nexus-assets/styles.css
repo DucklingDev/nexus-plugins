@@ -322,12 +322,16 @@
   aspect-ratio: 16 / 10;
   background: var(--background-primary);
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .na-card-photo {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  padding: 12px;
+  object-fit: contain;
   display: block;
   cursor: zoom-in;
 }
@@ -565,16 +569,21 @@
 .na-photo-preview-box {
   position: relative;
   width: 100%;
-  height: 168px;
+  height: 180px;
   border-radius: 14px;
   overflow: hidden;
+  background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .na-photo-preview {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  padding: 10px;
+  object-fit: contain;
   display: block;
 }
 

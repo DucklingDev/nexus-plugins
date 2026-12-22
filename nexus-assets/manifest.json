@@ -1,7 +1,7 @@
 {
   "id": "nexus-assets",
   "name": "Nexus Assets",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "1.6.0",
   "description": "Long-termism item & cost-per-day / cost-per-use tracker with item photos, warranty tracking, resale recovery, web console, and Nexus cross-device sync.",
   "author": "Nexus",
