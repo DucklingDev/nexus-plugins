@@ -1137,3 +1137,112 @@ body.nh-disable-pull-action .mobile-pull-action {
   visibility: hidden !important;
   pointer-events: none !important;
 }
+
+/* Finance Bento Card */
+.nh-span-12 {
+  grid-column: span 12;
+}
+
+.nh-fin-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nh-fin-quick-btn {
+  height: auto !important;
+  padding: 4px 11px !important;
+  border-radius: 999px !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: rgba(16, 185, 129, 0.16) !important;
+  color: #10b981 !important;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nh-fin-quick-btn:hover {
+  background: rgba(16, 185, 129, 0.25) !important;
+}
+
+.nh-fin-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.nh-fin-stat {
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 13px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nh-fin-lbl {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.nh-fin-val {
+  font-size: 19px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.nh-fin-val.is-expense {
+  color: #f43f5e;
+}
+
+.nh-fin-val.is-income {
+  color: #10b981;
+}
+
+.nh-fin-val.is-muted {
+  color: var(--text-muted);
+  font-size: 15px;
+}
+
+.nh-fin-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.nh-fin-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--background-modifier-border);
+  overflow: hidden;
+  margin: 2px 0;
+}
+
+.nh-fin-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.nh-fin-bar-fill.is-safe {
+  background: #10b981;
+}
+
+.nh-fin-bar-fill.is-warn {
+  background: #f59e0b;
+}
+
+.nh-fin-bar-fill.is-over {
+  background: #f43f5e;
+}
+
+.nh-root.is-mobile .nh-fin-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 720px) {
+  .nh-fin-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

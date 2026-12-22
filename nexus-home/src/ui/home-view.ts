@@ -213,6 +213,7 @@ export class NexusHomeView extends ItemView {
     const heroRight = hero.createDiv({ cls: "nh-launchpad" });
     const apps: Array<{ label: string; icon: string; viewType: string; cls: string }> = [
       { label: "Todo", icon: "check-square", viewType: "nexus-todo-view", cls: "is-indigo" },
+      { label: "记账", icon: "wallet", viewType: "nexus-finance-view", cls: "is-green" },
       { label: "番茄", icon: "timer", viewType: "nexus-pomodoro-view", cls: "is-red" },
       { label: "书架", icon: "book-open", viewType: "nexus-reader-view", cls: "is-amber" },
       { label: "动态", icon: "camera", viewType: "nexus-inbox-view", cls: "is-pink" },
@@ -297,9 +298,94 @@ export class NexusHomeView extends ItemView {
     this.renderTasksCard(grid, data);
     this.renderGoalsCard(grid, data);
     this.renderPomodoroCard(grid, data);
+    this.renderFinanceCard(grid, data);
     this.renderReaderCard(grid, data);
     this.renderBookmarksCard(grid, data);
     this.renderMomentsCard(grid, data);
+  }
+
+  private renderFinanceCard(parent: HTMLElement, data: DashboardData): void {
+    const f = data.finance;
+    const card = parent.createDiv({ cls: "nh-card nh-span-12 nh-finance-card" });
+
+    const head = card.createDiv({ cls: "nh-card-head" });
+    const left = head.createDiv({ cls: "nh-card-title-wrap" });
+    const ic = left.createSpan({ cls: "nh-card-ic is-green" });
+    setIcon(ic, "wallet");
+    left.createSpan({ cls: "nh-card-title", text: "本月财务" });
+
+    const right = head.createDiv({ cls: "nh-fin-actions" });
+    const quickBtn = right.createEl("button", {
+      cls: "nh-fin-quick-btn",
+      text: "+ 记一笔",
+      attr: { type: "button" }
+    });
+    quickBtn.addEventListener("click", () => {
+      const cmds = (this.app as unknown as { commands?: { executeCommandById?: (id: string) => boolean } })
+        .commands;
+      const ok = cmds?.executeCommandById?.("nexus-finance:quick-add-transaction");
+      if (!ok) {
+        void this.openPluginView("nexus-finance-view");
+      }
+    });
+
+    const enterBtn = right.createEl("button", {
+      cls: "nh-card-link",
+      text: "进入记账 →",
+      attr: { type: "button" }
+    });
+    enterBtn.addEventListener("click", () => void this.openPluginView("nexus-finance-view"));
+
+    const fmt = (n: number, sign = false) => {
+      const abs = Math.abs(n).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+      if (n < 0) return `-${f.currencySymbol}${abs}`;
+      if (sign && n > 0) return `+${f.currencySymbol}${abs}`;
+      return `${f.currencySymbol}${abs}`;
+    };
+
+    const metrics = card.createDiv({ cls: "nh-fin-grid" });
+
+    const m1 = metrics.createDiv({ cls: "nh-fin-stat" });
+    m1.createDiv({ cls: "nh-fin-lbl", text: "本月支出" });
+    m1.createDiv({ cls: "nh-fin-val is-expense", text: fmt(f.monthExpense) });
+    m1.createDiv({ cls: "nh-fin-sub", text: `${f.monthTxCount} 笔账单` });
+
+    const m2 = metrics.createDiv({ cls: "nh-fin-stat" });
+    m2.createDiv({ cls: "nh-fin-lbl", text: "本月收入" });
+    m2.createDiv({ cls: "nh-fin-val is-income", text: fmt(f.monthIncome) });
+    m2.createDiv({ cls: "nh-fin-sub", text: `结余 ${fmt(f.monthBalance, true)}` });
+
+    const m3 = metrics.createDiv({ cls: "nh-fin-stat" });
+    m3.createDiv({ cls: "nh-fin-lbl", text: `当前净资产 (${f.baseCurrency})` });
+    m3.createDiv({ cls: "nh-fin-val", text: fmt(f.netWorth) });
+    m3.createDiv({ cls: "nh-fin-sub", text: f.hasData ? "多币种已折算" : "暂未添加账户" });
+
+    const m4 = metrics.createDiv({ cls: "nh-fin-stat" });
+    if (f.budgetLimit !== null && f.budgetRemaining !== null) {
+      const status = f.budgetPercent >= 100 ? "over" : f.budgetPercent >= 75 ? "warn" : "safe";
+      m4.createDiv({ cls: "nh-fin-lbl", text: "月度预算剩余" });
+      m4.createDiv({
+        cls: `nh-fin-val ${status === "over" ? "is-expense" : "is-income"}`,
+        text: fmt(f.budgetRemaining)
+      });
+      const bar = m4.createDiv({ cls: "nh-fin-bar" });
+      const fill = bar.createDiv({ cls: `nh-fin-bar-fill is-${status}` });
+      fill.style.width = `${Math.min(100, f.budgetPercent)}%`;
+      m4.createDiv({
+        cls: "nh-fin-sub",
+        text:
+          status === "over"
+            ? `已超支 (${f.budgetPercent}%)`
+            : `日均可用 ${fmt(f.budgetDailyAllowance)}`
+      });
+    } else {
+      m4.createDiv({ cls: "nh-fin-lbl", text: "月度预算" });
+      m4.createDiv({ cls: "nh-fin-val is-muted", text: "未设置" });
+      m4.createDiv({ cls: "nh-fin-sub", text: "点击进入记账设置预算" });
+    }
   }
 
   private renderHeatmapCard(parent: HTMLElement, data: DashboardData): void {

@@ -105,6 +105,21 @@ export interface ActivityHeatmapData {
   longestStreak: number;
 }
 
+export interface DashboardFinanceSummary {
+  hasData: boolean;
+  baseCurrency: string;
+  currencySymbol: string;
+  monthExpense: number;
+  monthIncome: number;
+  monthBalance: number;
+  netWorth: number;
+  budgetLimit: number | null;
+  budgetRemaining: number | null;
+  budgetPercent: number;
+  budgetDailyAllowance: number;
+  monthTxCount: number;
+}
+
 export interface DashboardData {
   syncStatus: "synced" | "connecting" | "local";
   todayTasks: DashboardTaskItem[];
@@ -112,6 +127,7 @@ export interface DashboardData {
   overdueCount: number;
   goals: DashboardGoalItem[];
   pomodoro: DashboardPomodoroSummary;
+  finance: DashboardFinanceSummary;
   recentBooks: DashboardBookItem[];
   bookmarks: DashboardBookmarkItem[];
   recentMoments: DashboardMomentItem[];

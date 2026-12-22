@@ -2,6 +2,7 @@ import {
   type DashboardBookItem,
   type DashboardBookmarkItem,
   type DashboardData,
+  type DashboardFinanceSummary,
   type DashboardGoalItem,
   type DashboardMomentItem,
   type DashboardPomodoroSummary,
@@ -40,7 +41,13 @@ export interface DashboardHostAdapter {
   loadVaultActivityDates?(): Promise<VaultActivitySummary>;
 }
 
-const WATCHED_NAMESPACES = new Set(["nexus-todo", "nexus-pomodoro", "nexus-reader", "bookmarks"]);
+const WATCHED_NAMESPACES = new Set([
+  "nexus-todo",
+  "nexus-pomodoro",
+  "nexus-reader",
+  "bookmarks",
+  "nexus-finance"
+]);
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
 export class DashboardService {
@@ -180,11 +187,20 @@ export class DashboardService {
     const nowMs = this.nowFn();
     const todayStr = todayDateString(new Date(nowMs));
 
-    const [todoEntries, pomoEntries, readerEntries, bookmarkEntries, recentMoments, vaultActivity] = await Promise.all([
+    const [
+      todoEntries,
+      pomoEntries,
+      readerEntries,
+      bookmarkEntries,
+      financeEntries,
+      recentMoments,
+      vaultActivity
+    ] = await Promise.all([
       this.listNamespace("nexus-todo"),
       this.listNamespace("nexus-pomodoro"),
       this.listNamespace("nexus-reader"),
       this.listNamespace("bookmarks"),
+      this.listNamespace("nexus-finance"),
       this.host.loadRecentMoments(3).catch(() => []),
       this.host.loadVaultActivityDates?.().catch(() => ({ noteDates: [], momentDates: [] })) ??
         Promise.resolve({ noteDates: [], momentDates: [] })
@@ -221,6 +237,9 @@ export class DashboardService {
     // --- 4. Bookmarks ---
     const bookmarks = await this.buildBookmarks(bookmarkEntries);
 
+    // --- 5. Finance ---
+    const finance = await this.buildFinanceSummary(financeEntries, nowMs);
+
     const heatmap = buildActivityHeatmap(heatmapDetail, nowMs);
 
     return {
@@ -230,6 +249,7 @@ export class DashboardService {
       overdueCount,
       goals,
       pomodoro,
+      finance,
       recentBooks,
       bookmarks,
       recentMoments,
@@ -582,5 +602,157 @@ export class DashboardService {
         faviconUrl: typeof b.faviconUrl === "string" ? b.faviconUrl : "",
         domain: extractDomain(String(b.url))
       }));
+  }
+
+  private async buildFinanceSummary(
+    entries: Array<{ key: string; value: unknown }>,
+    nowMs: number
+  ): Promise<DashboardFinanceSummary> {
+    const defaultRates: Record<string, number> = {
+      CNY: 1,
+      USD: 7.25,
+      HKD: 0.93,
+      JPY: 0.048,
+      EUR: 7.85,
+      GBP: 9.2,
+      SGD: 5.4,
+      AUD: 4.75,
+      CAD: 5.2,
+      USDT: 7.25
+    };
+    const symbols: Record<string, string> = {
+      CNY: "¥",
+      USD: "$",
+      HKD: "HK$",
+      JPY: "JP¥",
+      EUR: "€",
+      GBP: "£",
+      SGD: "S$",
+      AUD: "A$",
+      CAD: "C$",
+      USDT: "₮"
+    };
+
+    let baseCurrency = "CNY";
+    let rates: Record<string, number> = { ...defaultRates };
+    const accounts: Array<Record<string, unknown>> = [];
+    const txs: Array<Record<string, unknown>> = [];
+    const budgets: Array<Record<string, unknown>> = [];
+
+    for (const e of entries) {
+      if (!e.value || typeof e.value !== "object") continue;
+      const obj = e.value as Record<string, unknown>;
+      if (e.key === "prefs") {
+        if (typeof obj.baseCurrency === "string" && obj.baseCurrency) {
+          baseCurrency = obj.baseCurrency.toUpperCase();
+        }
+        if (obj.exchangeRates && typeof obj.exchangeRates === "object") {
+          rates = { ...defaultRates, ...(obj.exchangeRates as Record<string, number>) };
+        }
+      } else if (e.key.startsWith("acc-")) {
+        accounts.push(obj);
+      } else if (e.key.startsWith("tx-")) {
+        txs.push(obj);
+      } else if (e.key.startsWith("bgt-")) {
+        budgets.push(obj);
+      }
+    }
+
+    if (accounts.length === 0 && txs.length === 0) {
+      const local = await this.host.readPluginJson("nexus-finance");
+      if (local) {
+        const prefs = local.prefs as Record<string, unknown> | undefined;
+        if (typeof prefs?.baseCurrency === "string") baseCurrency = prefs.baseCurrency.toUpperCase();
+        if (prefs?.exchangeRates && typeof prefs.exchangeRates === "object") {
+          rates = { ...defaultRates, ...(prefs.exchangeRates as Record<string, number>) };
+        }
+        if (Array.isArray(local.accounts)) accounts.push(...(local.accounts as Array<Record<string, unknown>>));
+        if (Array.isArray(local.transactions)) txs.push(...(local.transactions as Array<Record<string, unknown>>));
+        if (Array.isArray(local.budgets)) budgets.push(...(local.budgets as Array<Record<string, unknown>>));
+      }
+    }
+
+    const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+    const toBase = (amount: number, cur: string): number => {
+      const from = cur.toUpperCase();
+      if (from === baseCurrency) return round2(amount);
+      const rFrom = rates[from] ?? 1;
+      const rTo = rates[baseCurrency] ?? 1;
+      return rTo > 0 ? round2((amount * rFrom) / rTo) : round2(amount);
+    };
+
+    const activeAccounts = accounts.filter((a) => !a.deleted && !a.archived && typeof a.id === "string");
+    const activeTxs = txs.filter((t) => !t.deleted && typeof t.id === "string");
+    const nowDate = new Date(nowMs);
+    const monthPrefix = todayDateString(nowDate).slice(0, 7);
+
+    let monthExpense = 0;
+    let monthIncome = 0;
+    let monthTxCount = 0;
+    for (const tx of activeTxs) {
+      const dateStr = typeof tx.date === "string" ? tx.date : "";
+      if (!dateStr.startsWith(monthPrefix)) continue;
+      monthTxCount++;
+      const amount = typeof tx.amount === "number" ? tx.amount : 0;
+      const cur = typeof tx.currency === "string" ? tx.currency : baseCurrency;
+      const rateSnap = typeof tx.rateToBase === "number" ? tx.rateToBase : null;
+      const val =
+        rateSnap && tx.baseCurrencyAtTx === baseCurrency ? round2(amount * rateSnap) : toBase(amount, cur);
+      if (tx.type === "expense") monthExpense += val;
+      else if (tx.type === "income") monthIncome += val;
+    }
+    monthExpense = round2(monthExpense);
+    monthIncome = round2(monthIncome);
+
+    // Net Worth
+    let netWorth = 0;
+    for (const acc of activeAccounts) {
+      if (acc.includeInNetWorth === false) continue;
+      const id = String(acc.id);
+      let bal = typeof acc.initialBalance === "number" ? acc.initialBalance : 0;
+      for (const tx of activeTxs) {
+        const amt = typeof tx.amount === "number" ? tx.amount : 0;
+        if (tx.type === "income" && tx.accountId === id) bal += amt;
+        else if (tx.type === "expense" && tx.accountId === id) bal -= amt;
+        else if (tx.type === "transfer") {
+          if (tx.accountId === id) bal -= amt + (typeof tx.fee === "number" ? tx.fee : 0);
+          if (tx.toAccountId === id) bal += typeof tx.toAmount === "number" ? tx.toAmount : amt;
+        }
+      }
+      const cur = typeof acc.currency === "string" ? acc.currency : baseCurrency;
+      netWorth += toBase(bal, cur);
+    }
+    netWorth = round2(netWorth);
+
+    // Total Monthly Budget
+    const totalBudget = budgets.find((b) => !b.deleted && b.categoryId === null);
+    let budgetLimit: number | null = null;
+    let budgetRemaining: number | null = null;
+    let budgetPercent = 0;
+    let budgetDailyAllowance = 0;
+    if (totalBudget && typeof totalBudget.amount === "number" && totalBudget.amount > 0) {
+      const bCur = typeof totalBudget.currency === "string" ? totalBudget.currency : baseCurrency;
+      budgetLimit = toBase(totalBudget.amount, bCur);
+      budgetRemaining = round2(budgetLimit - monthExpense);
+      budgetPercent = budgetLimit > 0 ? Math.round((monthExpense / budgetLimit) * 1000) / 10 : 0;
+      const daysInMonth = new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 0).getDate();
+      const remDays = Math.max(1, daysInMonth - nowDate.getDate() + 1);
+      budgetDailyAllowance = budgetRemaining > 0 ? round2(budgetRemaining / remDays) : 0;
+    }
+
+    return {
+      hasData: activeAccounts.length > 0 || activeTxs.length > 0,
+      baseCurrency,
+      currencySymbol: symbols[baseCurrency] ?? `${baseCurrency} `,
+      monthExpense,
+      monthIncome,
+      monthBalance: round2(monthIncome - monthExpense),
+      netWorth,
+      budgetLimit,
+      budgetRemaining,
+      budgetPercent,
+      budgetDailyAllowance,
+      monthTxCount
+    };
   }
 }
