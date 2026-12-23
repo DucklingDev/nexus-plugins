@@ -214,6 +214,7 @@ export class NexusHomeView extends ItemView {
     const apps: Array<{ label: string; icon: string; viewType: string; cls: string }> = [
       { label: "Todo", icon: "check-square", viewType: "nexus-todo-view", cls: "is-indigo" },
       { label: "记账", icon: "wallet", viewType: "nexus-finance-view", cls: "is-green" },
+      { label: "好物", icon: "package", viewType: "nexus-assets-view", cls: "is-violet" },
       { label: "番茄", icon: "timer", viewType: "nexus-pomodoro-view", cls: "is-red" },
       { label: "书架", icon: "book-open", viewType: "nexus-reader-view", cls: "is-amber" },
       { label: "动态", icon: "camera", viewType: "nexus-inbox-view", cls: "is-pink" },
@@ -237,20 +238,31 @@ export class NexusHomeView extends ItemView {
     setIcon(refreshBtn, "refresh-cw");
     refreshBtn.addEventListener("click", () => void this.refresh());
 
-    // --- 2. Top 4 Hero Stat Tiles ---
+    // --- 2. Top 4-Pillar Life Pulse Tiles (Tasks · Focus · Finance · Long-Term Assets) ---
     const kpiRow = wrap.createDiv({ cls: "nh-hero-kpis" });
-    const avgGoalPct =
-      data.goals.length > 0
-        ? Math.round(data.goals.reduce((acc, g) => acc + g.percent, 0) / data.goals.length)
-        : 0;
+    const fin = data.finance;
+    const ast = data.assets;
+    const fmtFin = (n: number) =>
+      `${fin.currencySymbol}${Math.abs(n).toLocaleString("en-US", {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2
+      })}`;
+    const fmtAst = (n: number) =>
+      `${ast.currencySymbol}${Math.abs(n).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      })}`;
 
     const kpiDefs = [
       {
         cls: "is-indigo",
         icon: "check-circle-2",
-        label: "待办任务",
-        value: String(data.totalPendingTasks),
-        sub: data.overdueCount > 0 ? `${data.overdueCount} 项已逾期` : "今日井井有条",
+        label: "今日待办",
+        value: `${data.todayTasks.length} 项`,
+        sub:
+          data.overdueCount > 0
+            ? `${data.overdueCount} 项已逾期 · 共 ${data.totalPendingTasks} 项待办`
+            : `全部待办 ${data.totalPendingTasks} 项`,
         viewType: "nexus-todo-view"
       },
       {
@@ -258,24 +270,32 @@ export class NexusHomeView extends ItemView {
         icon: "flame",
         label: "今日专注",
         value: formatMinutesLabel(data.pomodoro.todayMinutes),
-        sub: `本周累计 ${formatMinutesLabel(data.pomodoro.weekMinutes)}`,
+        sub: `连续 ${data.pomodoro.streakDays} 天 · 本周 ${formatMinutesLabel(data.pomodoro.weekMinutes)}`,
         viewType: "nexus-pomodoro-view"
       },
       {
         cls: "is-green",
-        icon: "flag",
-        label: "长期目标",
-        value: data.goals.length > 0 ? `${avgGoalPct}%` : "0",
-        sub: `${data.goals.length} 个进行中`,
-        viewType: "nexus-todo-view"
+        icon: "wallet",
+        label: "本月支出",
+        value: fmtFin(fin.monthExpense),
+        sub:
+          fin.budgetRemaining !== null
+            ? fin.budgetRemaining >= 0
+              ? `预算剩 ${fmtFin(fin.budgetRemaining)} · 净资产 ${fmtFin(fin.netWorth)}`
+              : `已超支 ${fmtFin(Math.abs(fin.budgetRemaining))}`
+            : `净资产 ${fmtFin(fin.netWorth)}`,
+        viewType: "nexus-finance-view"
       },
       {
-        cls: "is-amber",
-        icon: "zap",
-        label: "连续专注",
-        value: `${data.pomodoro.streakDays} 天`,
-        sub: `今日完成 ${data.pomodoro.todayCount} 次`,
-        viewType: "nexus-pomodoro-view"
+        cls: "is-violet",
+        icon: "package",
+        label: "长期好物日均",
+        value: `${fmtAst(ast.totalDailyAmortization)}/天`,
+        sub:
+          ast.activeCount > 0
+            ? `在役 ${ast.activeCount} 件 · 总值 ${fmtFin(ast.totalActiveValue)}`
+            : "记录好物，越用越值",
+        viewType: "nexus-assets-view"
       }
     ];
 
@@ -290,23 +310,27 @@ export class NexusHomeView extends ItemView {
       tile.addEventListener("click", () => void this.openPluginView(k.viewType));
     }
 
-    // --- 3. GitHub-Style 365-Day Activity Contribution Heatmap ---
-    this.renderHeatmapCard(wrap, data);
-
-    // --- 4. Asymmetric 12-Col Bento Grid ---
+    // --- 3. Symmetrical 3-Row 12-Col Bento Workspace ---
     const grid = wrap.createDiv({ cls: "nh-bento-grid" });
+    // Row 1 (5 + 4 + 3 = 12): Action & Focus
     this.renderTasksCard(grid, data);
     this.renderGoalsCard(grid, data);
     this.renderPomodoroCard(grid, data);
+    // Row 2 (6 + 6 = 12): Wealth & Long-Termism
     this.renderFinanceCard(grid, data);
+    this.renderAssetsCard(grid, data);
+    // Row 3 (4 + 4 + 4 = 12): Knowledge & Life
     this.renderReaderCard(grid, data);
-    this.renderBookmarksCard(grid, data);
     this.renderMomentsCard(grid, data);
+    this.renderBookmarksCard(grid, data);
+
+    // --- 4. Full-Width 365-Day Activity Footprint ---
+    this.renderHeatmapCard(wrap, data);
   }
 
   private renderFinanceCard(parent: HTMLElement, data: DashboardData): void {
     const f = data.finance;
-    const card = parent.createDiv({ cls: "nh-card nh-span-12 nh-finance-card" });
+    const card = parent.createDiv({ cls: "nh-card nh-span-6 nh-finance-card" });
 
     const head = card.createDiv({ cls: "nh-card-head" });
     const left = head.createDiv({ cls: "nh-card-title-wrap" });
@@ -331,7 +355,7 @@ export class NexusHomeView extends ItemView {
 
     const enterBtn = right.createEl("button", {
       cls: "nh-card-link",
-      text: "进入记账 →",
+      text: "记账 →",
       attr: { type: "button" }
     });
     enterBtn.addEventListener("click", () => void this.openPluginView("nexus-finance-view"));
@@ -346,7 +370,7 @@ export class NexusHomeView extends ItemView {
       return `${f.currencySymbol}${abs}`;
     };
 
-    const metrics = card.createDiv({ cls: "nh-fin-grid" });
+    const metrics = card.createDiv({ cls: "nh-fin-grid nh-fin-grid-2x2" });
 
     const m1 = metrics.createDiv({ cls: "nh-fin-stat" });
     m1.createDiv({ cls: "nh-fin-lbl", text: "本月支出" });
@@ -385,6 +409,94 @@ export class NexusHomeView extends ItemView {
       m4.createDiv({ cls: "nh-fin-lbl", text: "月度预算" });
       m4.createDiv({ cls: "nh-fin-val is-muted", text: "未设置" });
       m4.createDiv({ cls: "nh-fin-sub", text: "点击进入记账设置预算" });
+    }
+  }
+
+  private renderAssetsCard(parent: HTMLElement, data: DashboardData): void {
+    const a = data.assets;
+    const card = parent.createDiv({ cls: "nh-card nh-span-6 nh-assets-card" });
+
+    const head = card.createDiv({ cls: "nh-card-head" });
+    const left = head.createDiv({ cls: "nh-card-title-wrap" });
+    const ic = left.createSpan({ cls: "nh-card-ic is-violet" });
+    setIcon(ic, "package");
+    left.createSpan({ cls: "nh-card-title", text: "长期主义 · 物品资产" });
+
+    const right = head.createDiv({ cls: "nh-fin-actions" });
+    const addBtn = right.createEl("button", {
+      cls: "nh-asset-quick-btn",
+      text: "+ 添加好物",
+      attr: { type: "button" }
+    });
+    addBtn.addEventListener("click", () => {
+      const cmds = (this.app as unknown as { commands?: { executeCommandById?: (id: string) => boolean } })
+        .commands;
+      const ok = cmds?.executeCommandById?.("nexus-assets:add-nexus-asset");
+      if (!ok) {
+        void this.openPluginView("nexus-assets-view");
+      }
+    });
+
+    const enterBtn = right.createEl("button", {
+      cls: "nh-card-link",
+      text: "全部 →",
+      attr: { type: "button" }
+    });
+    enterBtn.addEventListener("click", () => void this.openPluginView("nexus-assets-view"));
+
+    // Summary bar
+    const sumBar = card.createDiv({ cls: "nh-asset-sum-bar" });
+    const fmtBase = (n: number) =>
+      `${a.currencySymbol}${n.toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      })}`;
+    sumBar.createSpan({ text: `在役 ${a.activeCount} 件` });
+    sumBar.createSpan({ text: `总值 ${fmtBase(a.totalActiveValue)}` });
+    sumBar.createSpan({
+      cls: "nh-asset-sum-accent",
+      text: `日均摊销 ${fmtBase(a.totalDailyAmortization)}/天`
+    });
+
+    if (a.featuredItems.length === 0) {
+      card.createDiv({
+        cls: "nh-empty",
+        text: "还没有记录长期好物，添加你的主力设备与照片，看它每天变得更值！"
+      });
+      return;
+    }
+
+    const row = card.createDiv({ cls: "nh-asset-showcase" });
+    for (const item of a.featuredItems) {
+      const tile = row.createDiv({ cls: "nh-asset-tile" });
+      const media = tile.createDiv({ cls: "nh-asset-media" });
+      if (item.photoPath) {
+        const img = media.createEl("img", { cls: "nh-asset-photo", attr: { alt: item.name } });
+        if (item.photoThumb) img.src = item.photoThumb;
+        this.attachVaultImage(img, item.photoPath);
+      } else if (item.photoThumb) {
+        media.createEl("img", {
+          cls: "nh-asset-photo",
+          attr: { src: item.photoThumb, alt: item.name }
+        });
+      } else {
+        const ph = media.createSpan({ cls: "nh-asset-ph" });
+        setIcon(ph, "package");
+      }
+
+      const info = tile.createDiv({ cls: "nh-asset-info" });
+      info.createDiv({ cls: "nh-asset-name", text: item.name });
+      const costRow = info.createDiv({ cls: "nh-asset-cost-row" });
+      costRow.createSpan({
+        cls: "nh-asset-cost",
+        text: `${item.currencySymbol}${item.primaryCost.toFixed(2)}${item.primaryUnitLabel}`
+      });
+      costRow.createSpan({
+        cls: "nh-asset-days",
+        text: item.pricingMode === "per_use" ? `${item.useCount}次` : `${item.daysUsed}天`
+      });
+
+      tile.addEventListener("click", () => void this.openPluginView("nexus-assets-view"));
     }
   }
 

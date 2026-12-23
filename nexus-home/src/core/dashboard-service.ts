@@ -1,4 +1,6 @@
 import {
+  type DashboardAssetCardItem,
+  type DashboardAssetsSummary,
   type DashboardBookItem,
   type DashboardBookmarkItem,
   type DashboardData,
@@ -46,7 +48,8 @@ const WATCHED_NAMESPACES = new Set([
   "nexus-pomodoro",
   "nexus-reader",
   "bookmarks",
-  "nexus-finance"
+  "nexus-finance",
+  "nexus-assets"
 ]);
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -193,6 +196,7 @@ export class DashboardService {
       readerEntries,
       bookmarkEntries,
       financeEntries,
+      assetsEntries,
       recentMoments,
       vaultActivity
     ] = await Promise.all([
@@ -201,6 +205,7 @@ export class DashboardService {
       this.listNamespace("nexus-reader"),
       this.listNamespace("bookmarks"),
       this.listNamespace("nexus-finance"),
+      this.listNamespace("nexus-assets"),
       this.host.loadRecentMoments(3).catch(() => []),
       this.host.loadVaultActivityDates?.().catch(() => ({ noteDates: [], momentDates: [] })) ??
         Promise.resolve({ noteDates: [], momentDates: [] })
@@ -240,6 +245,9 @@ export class DashboardService {
     // --- 5. Finance ---
     const finance = await this.buildFinanceSummary(financeEntries, nowMs);
 
+    // --- 6. Long-Term Assets ---
+    const assets = await this.buildAssetsSummary(assetsEntries, nowMs);
+
     const heatmap = buildActivityHeatmap(heatmapDetail, nowMs);
 
     return {
@@ -250,6 +258,7 @@ export class DashboardService {
       goals,
       pomodoro,
       finance,
+      assets,
       recentBooks,
       bookmarks,
       recentMoments,
@@ -753,6 +762,151 @@ export class DashboardService {
       budgetPercent,
       budgetDailyAllowance,
       monthTxCount
+    };
+  }
+
+  private async buildAssetsSummary(
+    entries: Array<{ key: string; value: unknown }>,
+    nowMs: number
+  ): Promise<DashboardAssetsSummary> {
+    const defaultRates: Record<string, number> = {
+      CNY: 1,
+      USD: 7.25,
+      HKD: 0.93,
+      JPY: 0.048,
+      EUR: 7.85,
+      GBP: 9.2,
+      SGD: 5.4,
+      AUD: 4.75,
+      CAD: 5.2
+    };
+    const symbols: Record<string, string> = {
+      CNY: "¥",
+      USD: "$",
+      HKD: "HK$",
+      JPY: "JP¥",
+      EUR: "€",
+      GBP: "£",
+      SGD: "S$",
+      AUD: "A$",
+      CAD: "C$"
+    };
+
+    let baseCurrency = "CNY";
+    let rates: Record<string, number> = { ...defaultRates };
+    const rawItems: Array<Record<string, unknown>> = [];
+
+    for (const e of entries) {
+      if (!e.value || typeof e.value !== "object") continue;
+      const obj = e.value as Record<string, unknown>;
+      if (e.key === "prefs") {
+        if (typeof obj.baseCurrency === "string" && obj.baseCurrency) {
+          baseCurrency = obj.baseCurrency.toUpperCase();
+        }
+        if (obj.exchangeRates && typeof obj.exchangeRates === "object") {
+          rates = { ...defaultRates, ...(obj.exchangeRates as Record<string, number>) };
+        }
+      } else if (e.key.startsWith("item-")) {
+        rawItems.push(obj);
+      }
+    }
+
+    if (rawItems.length === 0) {
+      const local = await this.host.readPluginJson("nexus-assets");
+      if (local) {
+        const prefs = local.prefs as Record<string, unknown> | undefined;
+        if (typeof prefs?.baseCurrency === "string") baseCurrency = prefs.baseCurrency.toUpperCase();
+        if (prefs?.exchangeRates && typeof prefs.exchangeRates === "object") {
+          rates = { ...defaultRates, ...(prefs.exchangeRates as Record<string, number>) };
+        }
+        if (Array.isArray(local.items)) {
+          rawItems.push(...(local.items as Array<Record<string, unknown>>));
+        }
+      }
+    }
+
+    const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+    const toBase = (amount: number, cur: string): number => {
+      const from = cur.toUpperCase();
+      if (from === baseCurrency) return round2(amount);
+      const rf = rates[from] ?? 1;
+      const rt = rates[baseCurrency] ?? 1;
+      return rt > 0 ? round2((amount * rf) / rt) : round2(amount);
+    };
+
+    const todayStr = todayDateString(new Date(nowMs));
+    const diffDays = (fromDate: string, toDate: string): number => {
+      const [y1, m1, d1] = fromDate.split("-").map(Number);
+      const [y2, m2, d2] = toDate.split("-").map(Number);
+      const t1 = Date.UTC(y1 || 2026, (m1 || 1) - 1, d1 || 1);
+      const t2 = Date.UTC(y2 || 2026, (m2 || 1) - 1, d2 || 1);
+      return Math.floor((t2 - t1) / 86_400_000);
+    };
+
+    const items = rawItems.filter((i) => !i.deleted && typeof i.id === "string");
+    let activeCount = 0;
+    let retiredCount = 0;
+    let totalActiveValue = 0;
+    let totalDailyAmortization = 0;
+    const activeCards: Array<DashboardAssetCardItem & { sortVal: number }> = [];
+
+    for (const item of items) {
+      const status = item.status === "retired" ? "retired" : "active";
+      if (status === "retired") {
+        retiredCount++;
+        continue;
+      }
+      activeCount++;
+      const cur = typeof item.currency === "string" ? item.currency.toUpperCase() : baseCurrency;
+      const price = typeof item.price === "number" ? Math.max(0, item.price) : 0;
+      const extraCosts = Array.isArray(item.extraCosts)
+        ? (item.extraCosts as Array<{ amount?: number }>).reduce(
+            (s, c) => s + (typeof c?.amount === "number" ? c.amount : 0),
+            0
+          )
+        : 0;
+      const totalSpent = round2(price + extraCosts);
+      const purchaseDate = typeof item.purchaseDate === "string" ? item.purchaseDate : todayStr;
+      const daysUsed = Math.max(1, diffDays(purchaseDate, todayStr) + 1);
+      const costPerDay = round2(totalSpent / daysUsed);
+      const pricingMode = item.pricingMode === "per_use" ? "per_use" : "per_day";
+      const useCount = typeof item.useCount === "number" ? Math.max(0, Math.floor(item.useCount)) : 0;
+      const costPerUse = useCount > 0 ? round2(totalSpent / useCount) : totalSpent;
+
+      totalActiveValue += toBase(totalSpent, cur);
+      totalDailyAmortization += toBase(costPerDay, cur);
+
+      activeCards.push({
+        id: String(item.id),
+        name: typeof item.name === "string" ? item.name : "未命名物品",
+        category: typeof item.category === "string" ? item.category : "其他",
+        currency: cur,
+        currencySymbol: symbols[cur] ?? `${cur} `,
+        primaryCost: pricingMode === "per_use" ? costPerUse : costPerDay,
+        primaryUnitLabel: pricingMode === "per_use" ? "/次" : "/天",
+        daysUsed,
+        useCount,
+        pricingMode,
+        photoPath: typeof item.photoPath === "string" ? item.photoPath : "",
+        photoThumb: typeof item.photoThumb === "string" ? item.photoThumb : "",
+        sortVal: toBase(totalSpent, cur)
+      });
+    }
+
+    const featuredItems: DashboardAssetCardItem[] = activeCards
+      .sort((a, b) => (b.photoThumb || b.photoPath ? 1 : 0) - (a.photoThumb || a.photoPath ? 1 : 0) || b.sortVal - a.sortVal)
+      .slice(0, 3)
+      .map(({ sortVal: _s, ...rest }) => rest);
+
+    return {
+      hasData: activeCount > 0 || retiredCount > 0,
+      baseCurrency,
+      currencySymbol: symbols[baseCurrency] ?? `${baseCurrency} `,
+      activeCount,
+      retiredCount,
+      totalActiveValue: round2(totalActiveValue),
+      totalDailyAmortization: round2(totalDailyAmortization),
+      featuredItems
     };
   }
 }

@@ -120,6 +120,32 @@ export interface DashboardFinanceSummary {
   monthTxCount: number;
 }
 
+export interface DashboardAssetCardItem {
+  id: string;
+  name: string;
+  category: string;
+  currency: string;
+  currencySymbol: string;
+  primaryCost: number;
+  primaryUnitLabel: string;
+  daysUsed: number;
+  useCount: number;
+  pricingMode: "per_day" | "per_use";
+  photoPath: string;
+  photoThumb: string;
+}
+
+export interface DashboardAssetsSummary {
+  hasData: boolean;
+  baseCurrency: string;
+  currencySymbol: string;
+  activeCount: number;
+  retiredCount: number;
+  totalActiveValue: number;
+  totalDailyAmortization: number;
+  featuredItems: DashboardAssetCardItem[];
+}
+
 export interface DashboardData {
   syncStatus: "synced" | "connecting" | "local";
   todayTasks: DashboardTaskItem[];
@@ -128,6 +154,7 @@ export interface DashboardData {
   goals: DashboardGoalItem[];
   pomodoro: DashboardPomodoroSummary;
   finance: DashboardFinanceSummary;
+  assets: DashboardAssetsSummary;
   recentBooks: DashboardBookItem[];
   bookmarks: DashboardBookmarkItem[];
   recentMoments: DashboardMomentItem[];
