@@ -835,6 +835,23 @@
   gap: 6px;
 }
 
+.nj-pnl-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nj-pnl-row .nj-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.nj-pnl-row button.nj-btn-sm {
+  height: 36px !important;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .nj-field {
   display: flex;
   flex-direction: column;

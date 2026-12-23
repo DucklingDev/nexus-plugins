@@ -413,12 +413,47 @@ export class TradeEditModal extends Modal {
 
     const r5 = contentEl.createDiv({ cls: "nj-form-grid-3" });
     const fPnl = r5.createDiv({ cls: "nj-field" });
-    fPnl.createEl("label", { text: "净盈亏 PnL（自动估算，可手动改）" });
-    const pnlInp = fPnl.createEl("input", { cls: "nj-input", type: "number", attr: { step: "0.01", placeholder: "例如：650 或 -200" } });
+    fPnl.createEl("label", { text: "净盈亏 PnL" });
+    const pnlRow = fPnl.createDiv({ cls: "nj-pnl-row" });
+    const pnlInp = pnlRow.createEl("input", {
+      cls: "nj-input",
+      type: "number",
+      attr: { step: "0.01", placeholder: "例如：650 或 -200" }
+    });
     pnlInp.value = this.pnlStr;
     pnlInp.addEventListener("input", () => {
       this.pnlStr = pnlInp.value;
       this.pnlManuallyEdited = true;
+    });
+
+    const calcBtn = pnlRow.createEl("button", {
+      cls: "nj-btn nj-btn-sm",
+      text: "自动计算",
+      attr: { title: "根据进场价、出场价、方向、数量与合约点值自动计算" }
+    });
+    calcBtn.type = "button";
+    calcBtn.addEventListener("click", () => {
+      const ep = Number(this.entryPriceStr);
+      const xp = Number(this.exitPriceStr);
+      const qty = Number(this.quantityStr) || 1;
+      const comm = Number(this.commissionStr) || 0;
+      if (!Number.isFinite(ep) || ep <= 0 || !Number.isFinite(xp) || xp <= 0) {
+        new Notice("请先填写有效的进场价和出场价");
+        return;
+      }
+      const est = estimatePnl({
+        market: this.market,
+        symbol: this.symbol,
+        direction: this.direction,
+        entryPrice: ep,
+        exitPrice: xp,
+        quantity: qty,
+        commission: comm
+      });
+      this.pnlManuallyEdited = false;
+      this.pnlStr = String(est);
+      pnlInp.value = this.pnlStr;
+      new Notice(`已自动计算净盈亏：${est >= 0 ? "+" : ""}${est}`);
     });
 
     const fSess = r5.createDiv({ cls: "nj-field" });
