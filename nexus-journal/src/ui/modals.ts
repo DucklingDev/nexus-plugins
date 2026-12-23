@@ -17,6 +17,7 @@ import {
   type TradingAccount,
   type TradingSession,
   computeRMultiple,
+  detectSessionFromLocalTime,
   estimatePnl,
   nowLocalDateTimeInput
 } from "../models/journal";
@@ -184,6 +185,7 @@ export class TradeEditModal extends Modal {
   private lessons: string;
   private linkedNotePath: string;
   private pnlManuallyEdited = false;
+  private sessionManuallyEdited = false;
 
   constructor(
     app: App,
@@ -214,7 +216,8 @@ export class TradeEditModal extends Modal {
     this.commissionStr = existing ? String(existing.commission) : "0";
     this.pnlStr = existing ? String(existing.pnl) : "";
     this.pnlManuallyEdited = Boolean(existing);
-    this.session = existing?.session ?? "ny_am";
+    this.sessionManuallyEdited = Boolean(existing);
+    this.session = existing?.session ?? detectSessionFromLocalTime(this.entryTime);
     this.setups = new Set(existing?.setups ?? []);
     this.emotions = new Set(existing?.emotions ?? []);
     this.rating = existing?.rating ?? 4;
@@ -360,7 +363,13 @@ export class TradeEditModal extends Modal {
     fEt.createEl("label", { text: "进场时间（本地时间，用于定位 K 线）" });
     const etInp = fEt.createEl("input", { cls: "nj-input", type: "datetime-local" });
     etInp.value = this.entryTime;
-    etInp.addEventListener("change", () => (this.entryTime = etInp.value));
+    etInp.addEventListener("change", () => {
+      this.entryTime = etInp.value;
+      if (!this.sessionManuallyEdited) {
+        this.session = detectSessionFromLocalTime(this.entryTime);
+        if (sessSel) sessSel.value = this.session;
+      }
+    });
 
     const fEp = r3.createDiv({ cls: "nj-field" });
     fEp.createEl("label", { text: "进场价格 *" });
@@ -457,13 +466,16 @@ export class TradeEditModal extends Modal {
     });
 
     const fSess = r5.createDiv({ cls: "nj-field" });
-    fSess.createEl("label", { text: "交易时段" });
+    fSess.createEl("label", { text: "交易时段（按进场时间自动识别）" });
     const sessSel = fSess.createEl("select", { cls: "nj-select" });
     for (const [k, lbl] of Object.entries(SESSION_LABELS)) {
       const opt = sessSel.createEl("option", { value: k, text: lbl });
       if (k === this.session) opt.selected = true;
     }
-    sessSel.addEventListener("change", () => (this.session = sessSel.value as TradingSession));
+    sessSel.addEventListener("change", () => {
+      this.session = sessSel.value as TradingSession;
+      this.sessionManuallyEdited = true;
+    });
 
     const fTf = r5.createDiv({ cls: "nj-field" });
     fTf.createEl("label", { text: "默认复盘 K 线周期" });

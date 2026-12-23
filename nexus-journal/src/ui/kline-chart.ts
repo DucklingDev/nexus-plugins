@@ -122,7 +122,17 @@ export class KlineCanvasChart {
         borderColor: border,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 8
+        rightOffset: 8,
+        tickMarkFormatter: (time: Time, tickMarkType: number) => {
+          if (typeof time !== "number") return String(time);
+          const d = new Date(time * 1000);
+          const mm = String(d.getMonth() + 1).padStart(2, "0");
+          const dd = String(d.getDate()).padStart(2, "0");
+          const hh = String(d.getHours()).padStart(2, "0");
+          const mi = String(d.getMinutes()).padStart(2, "0");
+          if (tickMarkType <= 2) return `${mm}-${dd}`;
+          return `${hh}:${mi}`;
+        }
       },
       localization: {
         timeFormatter: (t: Time) => (typeof t === "number" ? formatTs(t) : String(t))

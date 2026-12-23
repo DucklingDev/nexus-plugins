@@ -207,6 +207,31 @@ export function parseLocalDateTimeSec(isoLocal: string): number {
   return Math.floor(Date.now() / 1000);
 }
 
+/**
+ * Automatically detects the ICT / Futures trading session (Asia / London / NY AM / NY PM)
+ * by converting the local entryTime into America/New_York time (DST-aware).
+ */
+export function detectSessionFromLocalTime(isoLocal: string): TradingSession {
+  const ms = Date.parse(isoLocal);
+  if (!Number.isFinite(ms)) return "other";
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York",
+      hour: "numeric",
+      hour12: false
+    }).formatToParts(new Date(ms));
+    const rawHour = Number(parts.find((p) => p.type === "hour")?.value);
+    const nyHour = Number.isFinite(rawHour) ? rawHour % 24 : 0;
+    if (nyHour >= 18 || nyHour < 2) return "asia";
+    if (nyHour >= 2 && nyHour < 7) return "london";
+    if (nyHour >= 7 && nyHour < 12) return "ny_am";
+    if (nyHour >= 12 && nyHour < 17) return "ny_pm";
+    return "other";
+  } catch {
+    return "other";
+  }
+}
+
 export function formatCurrencySigned(amount: number, currency = "USD", showPlus = true): string {
   const sym =
     currency === "CNY" ? "¥" : currency === "HKD" ? "HK$" : currency === "USDT" ? "$" : "$";
