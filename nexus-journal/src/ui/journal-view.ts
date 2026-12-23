@@ -22,6 +22,7 @@ export class NexusJournalView extends ItemView {
   private activeTab: JournalTab = "replay";
   private selectedAccountId = "";
   private selectedTradeId: string | null = null;
+  private mobileDetailOpen = false;
   private activeTimeframe: Timeframe = "15m";
   private searchQuery = "";
   private filterDate = "";
@@ -80,6 +81,7 @@ export class NexusJournalView extends ItemView {
       this.selectedAccountId || undefined,
       (saved) => {
         this.selectedTradeId = saved.id;
+        this.mobileDetailOpen = true;
         this.activeTimeframe = saved.defaultTimeframe;
         this.activeTab = "replay";
         this.loadedCandles = [];
@@ -175,6 +177,7 @@ export class NexusJournalView extends ItemView {
       btn.addEventListener("click", () => {
         if (this.activeTab === id) return;
         this.activeTab = id;
+        this.mobileDetailOpen = false;
         this.render();
       });
     }
@@ -199,115 +202,142 @@ export class NexusJournalView extends ItemView {
         this.replayActive = false;
       } else if (!first) {
         this.selectedTradeId = null;
+        this.mobileDetailOpen = false;
       }
     }
 
-    const split = parent.createDiv({ cls: "nj-split" });
+    const isMobile = Platform.isMobile;
+    const showList = !isMobile || !this.mobileDetailOpen;
+    const showDetail = !isMobile || this.mobileDetailOpen;
+
+    const split = parent.createDiv({
+      cls: `nj-split ${isMobile ? (this.mobileDetailOpen ? "is-mobile-detail" : "is-mobile-list") : ""}`
+    });
 
     // Left: Trade list panel
-    const leftPane = split.createDiv({ cls: "nj-list-pane" });
-    const searchRow = leftPane.createDiv({ cls: "nj-list-search-row" });
-    const searchInp = searchRow.createEl("input", {
-      cls: "nj-input",
-      type: "search",
-      attr: { placeholder: "搜索品种、策略、复盘..." }
-    });
-    searchInp.value = this.searchQuery;
-    searchInp.addEventListener("input", () => {
-      this.searchQuery = searchInp.value;
-      this.render();
-    });
-
-    if (this.filterDate) {
-      const clearDate = leftPane.createEl("button", {
-        cls: "nj-date-chip",
-        text: `筛选日期：${this.filterDate} ✕`
+    if (showList) {
+      const leftPane = split.createDiv({ cls: "nj-list-pane" });
+      const searchRow = leftPane.createDiv({ cls: "nj-list-search-row" });
+      const searchInp = searchRow.createEl("input", {
+        cls: "nj-input",
+        type: "search",
+        attr: { placeholder: "搜索品种、策略、复盘..." }
       });
-      clearDate.type = "button";
-      clearDate.addEventListener("click", () => {
-        this.filterDate = "";
+      searchInp.value = this.searchQuery;
+      searchInp.addEventListener("input", () => {
+        this.searchQuery = searchInp.value;
         this.render();
       });
-    }
 
-    const list = leftPane.createDiv({ cls: "nj-trade-list" });
-    if (trades.length === 0) {
-      const empty = list.createDiv({ cls: "nj-empty-card" });
-      empty.createDiv({ cls: "nj-empty-title", text: "还没有交易记录" });
-      empty.createDiv({
-        cls: "nj-empty-sub",
-        text: "先点右上角「+ 账户」创建交易账户，再「+ 记录交易」即可自动拉取并缓存 K 线复盘"
-      });
-    } else {
-      for (const trd of trades) {
-        const acc = this.service.getAccountById(trd.accountId);
-        const cur = acc?.currency ?? "USD";
-        const row = list.createDiv({
-          cls: `nj-trade-item ${trd.id === this.selectedTradeId ? "is-selected" : ""}`
+      if (this.filterDate) {
+        const clearDate = leftPane.createEl("button", {
+          cls: "nj-date-chip",
+          text: `筛选日期：${this.filterDate} ✕`
         });
-        row.addEventListener("click", () => {
-          if (this.selectedTradeId === trd.id) return;
-          this.selectedTradeId = trd.id;
-          this.activeTimeframe = trd.defaultTimeframe;
-          this.loadedCandles = [];
-          this.klineError = "";
-          this.replayActive = false;
+        clearDate.type = "button";
+        clearDate.addEventListener("click", () => {
+          this.filterDate = "";
           this.render();
-          void this.loadKlinesForSelected(false);
         });
+      }
 
-        const top = row.createDiv({ cls: "nj-ti-top" });
-        const symWrap = top.createDiv({ cls: "nj-ti-sym-wrap" });
-        symWrap.createSpan({ cls: "nj-ti-sym", text: trd.symbol });
-        symWrap.createSpan({
-          cls: `nj-dir-badge is-${trd.direction}`,
-          text: trd.direction === "long" ? "多" : "空"
+      const list = leftPane.createDiv({ cls: "nj-trade-list" });
+      if (trades.length === 0) {
+        const empty = list.createDiv({ cls: "nj-empty-card" });
+        empty.createDiv({ cls: "nj-empty-title", text: "还没有交易记录" });
+        empty.createDiv({
+          cls: "nj-empty-sub",
+          text: "先点右上角「+ 账户」创建交易账户，再「+ 记录交易」即可自动拉取并缓存 K 线复盘"
         });
-        symWrap.createSpan({
-          cls: "nj-mkt-badge",
-          text: MARKET_META[trd.market].label
-        });
-
-        top.createSpan({
-          cls: `nj-ti-pnl ${trd.pnl >= 0 ? "is-win" : "is-loss"}`,
-          text: trd.status === "open" ? "持仓中" : formatCurrencySigned(trd.pnl, cur)
-        });
-
-        const sub = row.createDiv({ cls: "nj-ti-sub" });
-        sub.createSpan({ text: trd.entryTime.replace("T", " ") });
-        if (trd.rMultiple !== undefined) {
-          sub.createSpan({
-            cls: trd.rMultiple >= 0 ? "is-win" : "is-loss",
-            text: `${trd.rMultiple >= 0 ? "+" : ""}${trd.rMultiple}R`
+      } else {
+        for (const trd of trades) {
+          const acc = this.service.getAccountById(trd.accountId);
+          const cur = acc?.currency ?? "USD";
+          const row = list.createDiv({
+            cls: `nj-trade-item ${!isMobile && trd.id === this.selectedTradeId ? "is-selected" : ""}`
           });
-        }
-        if (trd.setups.length > 0) {
-          const tags = row.createDiv({ cls: "nj-ti-tags" });
-          for (const s of trd.setups.slice(0, 3)) {
-            tags.createSpan({ cls: "nj-mini-tag", text: s });
+          row.addEventListener("click", () => {
+            const changed = this.selectedTradeId !== trd.id;
+            this.selectedTradeId = trd.id;
+            if (isMobile) this.mobileDetailOpen = true;
+            if (changed) {
+              this.activeTimeframe = trd.defaultTimeframe;
+              this.loadedCandles = [];
+              this.klineError = "";
+              this.replayActive = false;
+            }
+            this.render();
+            if (changed || this.loadedCandles.length === 0) {
+              void this.loadKlinesForSelected(false);
+            }
+          });
+
+          const top = row.createDiv({ cls: "nj-ti-top" });
+          const symWrap = top.createDiv({ cls: "nj-ti-sym-wrap" });
+          symWrap.createSpan({ cls: "nj-ti-sym", text: trd.symbol });
+          symWrap.createSpan({
+            cls: `nj-dir-badge is-${trd.direction}`,
+            text: trd.direction === "long" ? "多" : "空"
+          });
+          symWrap.createSpan({
+            cls: "nj-mkt-badge",
+            text: MARKET_META[trd.market].label
+          });
+
+          top.createSpan({
+            cls: `nj-ti-pnl ${trd.pnl >= 0 ? "is-win" : "is-loss"}`,
+            text: trd.status === "open" ? "持仓中" : formatCurrencySigned(trd.pnl, cur)
+          });
+
+          const sub = row.createDiv({ cls: "nj-ti-sub" });
+          sub.createSpan({ text: trd.entryTime.replace("T", " ") });
+          if (trd.rMultiple !== undefined) {
+            sub.createSpan({
+              cls: trd.rMultiple >= 0 ? "is-win" : "is-loss",
+              text: `${trd.rMultiple >= 0 ? "+" : ""}${trd.rMultiple}R`
+            });
+          }
+          if (trd.setups.length > 0) {
+            const tags = row.createDiv({ cls: "nj-ti-tags" });
+            for (const s of trd.setups.slice(0, 3)) {
+              tags.createSpan({ cls: "nj-mini-tag", text: s });
+            }
           }
         }
       }
     }
 
     // Right: K-Line Replay Studio + Review Panel
-    const rightPane = split.createDiv({ cls: "nj-detail-pane" });
-    const selected = this.selectedTradeId ? this.service.getTradeById(this.selectedTradeId) : undefined;
-    if (!selected) {
-      const empty = rightPane.createDiv({ cls: "nj-empty-card" });
-      empty.createDiv({ cls: "nj-empty-title", text: "选择一笔交易开始 K 线复盘" });
-      empty.createDiv({
-        cls: "nj-empty-sub",
-        text: "自动拉取进场前 100 根 + 进场后 K 线并本地永久缓存，支持 CME / 美股 / 加密全周期切换与逐根回放"
-      });
-      return;
-    }
+    if (showDetail) {
+      const rightPane = split.createDiv({ cls: "nj-detail-pane" });
+      if (isMobile) {
+        const backBar = rightPane.createDiv({ cls: "nj-mobile-back-bar" });
+        const backBtn = backBar.createEl("button", { cls: "nj-btn nj-btn-sm", text: "← 返回交易列表" });
+        backBtn.type = "button";
+        backBtn.addEventListener("click", () => {
+          this.mobileDetailOpen = false;
+          this.stopReplayTimer();
+          this.render();
+        });
+      }
 
-    this.renderTradeDetailAndChart(rightPane, selected);
+      const selected = this.selectedTradeId ? this.service.getTradeById(this.selectedTradeId) : undefined;
+      if (!selected) {
+        const empty = rightPane.createDiv({ cls: "nj-empty-card" });
+        empty.createDiv({ cls: "nj-empty-title", text: "选择一笔交易开始 K 线复盘" });
+        empty.createDiv({
+          cls: "nj-empty-sub",
+          text: "自动拉取进场前 100 根 + 进场后 K 线并本地永久缓存，支持 CME / 美股 / 加密全周期切换与逐根回放"
+        });
+        return;
+      }
 
-    // Auto-load cached or fetch K-lines if not loaded yet
-    if (this.loadedCandles.length === 0 && !this.loadingKlines && !this.klineError) {
-      void this.loadKlinesForSelected(false);
+      this.renderTradeDetailAndChart(rightPane, selected);
+
+      // Auto-load cached or fetch K-lines if not loaded yet
+      if (this.loadedCandles.length === 0 && !this.loadingKlines && !this.klineError) {
+        void this.loadKlinesForSelected(false);
+      }
     }
   }
 

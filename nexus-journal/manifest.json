@@ -1,7 +1,7 @@
 {
   "id": "nexus-journal",
   "name": "Nexus Journal",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "minAppVersion": "1.6.0",
   "description": "Pro trading journal & candlestick replay studio for CME Futures, US Stocks, and Crypto with multi-account tracking, cached K-lines, PnL calendar, equity curve, and Nexus cross-device sync.",
   "author": "Nexus",

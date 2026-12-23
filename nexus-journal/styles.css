@@ -998,5 +998,15 @@
 }
 
 .nj-root.is-mobile .nj-canvas-stage {
-  height: 300px;
+  height: 320px;
+}
+
+.nj-root.is-mobile .nj-list-pane {
+  max-height: none;
+}
+
+.nj-mobile-back-bar {
+  display: flex;
+  align-items: center;
+  margin-bottom: -2px;
 }
