@@ -1,6 +1,6 @@
 {
   "name": "nexus-journal",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,5 +14,8 @@
     "obsidian": "^1.7.7",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "lightweight-charts": "^5.4.0"
   }
 }

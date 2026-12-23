@@ -1,4 +1,20 @@
 import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  LineStyle,
+  type SeriesMarker,
+  type Time,
+  type UTCTimestamp,
+  createChart,
+  createSeriesMarkers
+} from "lightweight-charts";
+import {
   type Candle,
   type TradeRecord,
   parseLocalDateTimeSec
@@ -7,11 +23,10 @@ import {
 export interface KlineChartOptions {
   candles: Candle[];
   trade: TradeRecord;
-  replayIndex?: number | null; // if set, only render candles[0..replayIndex]
+  replayIndex?: number | null;
 }
 
 function formatPrice(p: number): string {
-  if (Math.abs(p) >= 1000) return p.toFixed(2);
   if (Math.abs(p) >= 10) return p.toFixed(2);
   if (Math.abs(p) >= 1) return p.toFixed(4);
   return p.toFixed(6);
@@ -26,74 +41,136 @@ function formatTs(sec: number): string {
   return `${mm}-${dd} ${hh}:${mi}`;
 }
 
+/**
+ * TradingView Lightweight Charts v5 wrapper for Nexus Journal.
+ * Supports cached OHLCV candles, volume histogram, Entry/Exit/SL/TP price lines,
+ * Entry/Exit candle markers, crosshair OHLC readout, zoom, and step-by-step replay.
+ */
 export class KlineCanvasChart {
-  private canvas: HTMLCanvasElement;
+  private stage: HTMLElement;
   private ohlcBar: HTMLElement;
+  private chart: IChartApi | null = null;
+  private candleSeries: ISeriesApi<"Candlestick"> | null = null;
+  private volumeSeries: ISeriesApi<"Histogram"> | null = null;
+  private markersPlugin: ISeriesMarkersPluginApi<Time> | null = null;
+  private priceLines: IPriceLine[] = [];
+  private resizeObs: ResizeObserver | null = null;
+
   private candles: Candle[] = [];
   private trade: TradeRecord;
   private replayIndex: number | null = null;
 
-  private viewStart = 0;
-  private viewCount = 120;
-  private hoverIdx: number | null = null;
-  private dragging = false;
-  private dragStartX = 0;
-  private dragStartView = 0;
-  private resizeObs: ResizeObserver | null = null;
-
   constructor(private readonly container: HTMLElement, opts: KlineChartOptions) {
     this.trade = opts.trade;
-    this.candles = opts.candles;
+    this.candles = this.sanitizeCandles(opts.candles);
     this.replayIndex = opts.replayIndex ?? null;
 
     this.ohlcBar = container.createDiv({ cls: "nj-ohlc-bar" });
-    const stage = container.createDiv({ cls: "nj-canvas-stage" });
-    this.canvas = stage.createEl("canvas", { cls: "nj-kline-canvas" });
+    this.stage = container.createDiv({ cls: "nj-canvas-stage" });
 
-    this.resetViewport();
-    this.bindInteractions();
-
-    this.resizeObs = new ResizeObserver(() => this.draw());
-    this.resizeObs.observe(stage);
-    window.requestAnimationFrame(() => this.draw());
-  }
-
-  destroy(): void {
-    this.resizeObs?.disconnect();
-    this.resizeObs = null;
-  }
-
-  updateData(candles: Candle[], trade: TradeRecord, replayIndex: number | null = null): void {
-    this.candles = candles;
-    this.trade = trade;
-    this.replayIndex = replayIndex;
-    this.resetViewport();
-    this.draw();
-  }
-
-  setReplayIndex(idx: number | null): void {
-    this.replayIndex = idx;
-    const total = this.getActiveCandles().length;
-    if (this.viewStart + this.viewCount < total) {
-      this.viewStart = Math.max(0, total - this.viewCount);
+    if (this.candles.length === 0) {
+      this.stage.createDiv({
+        cls: "nj-chart-empty-msg",
+        text: "暂无 K 线数据，点击上方「获取 K 线」拉取并本地缓存"
+      });
+      return;
     }
-    this.draw();
+
+    this.initTradingViewChart();
+    this.applyData(true);
   }
 
-  zoom(factor: number): void {
-    const total = this.getActiveCandles().length;
-    if (total === 0) return;
-    const center = this.viewStart + this.viewCount / 2;
-    const nextCount = Math.max(20, Math.min(Math.max(total, 30), Math.round(this.viewCount * factor)));
-    this.viewCount = nextCount;
-    this.viewStart = Math.max(0, Math.min(Math.max(0, total - nextCount), Math.round(center - nextCount / 2)));
-    this.draw();
+  private sanitizeCandles(raw: Candle[]): Candle[] {
+    const map = new Map<number, Candle>();
+    for (const c of raw) {
+      if (Number.isFinite(c.t) && Number.isFinite(c.o) && Number.isFinite(c.c)) {
+        map.set(Math.floor(c.t), { ...c, t: Math.floor(c.t) });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.t - b.t);
   }
 
-  resetViewport(): void {
-    const total = this.getActiveCandles().length;
-    this.viewCount = Math.min(Math.max(total, 24), 140);
-    this.viewStart = Math.max(0, total - this.viewCount);
+  private initTradingViewChart(): void {
+    const cs = getComputedStyle(this.container);
+    const bg = cs.getPropertyValue("--background-primary").trim() || "#111827";
+    const text = cs.getPropertyValue("--text-muted").trim() || "#9ca3af";
+    const border = cs.getPropertyValue("--background-modifier-border").trim() || "rgba(128,128,128,0.2)";
+
+    const w = Math.max(280, this.stage.clientWidth || 680);
+    const h = Math.max(260, this.stage.clientHeight || 380);
+
+    this.chart = createChart(this.stage, {
+      width: w,
+      height: h,
+      layout: {
+        background: { type: ColorType.Solid, color: bg },
+        textColor: text,
+        attributionLogo: false
+      },
+      grid: {
+        vertLines: { color: "rgba(128, 128, 128, 0.1)" },
+        horzLines: { color: "rgba(128, 128, 128, 0.1)" }
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal
+      },
+      rightPriceScale: {
+        borderColor: border,
+        scaleMargins: { top: 0.1, bottom: 0.2 }
+      },
+      timeScale: {
+        borderColor: border,
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 8
+      },
+      localization: {
+        timeFormatter: (t: Time) => (typeof t === "number" ? formatTs(t) : String(t))
+      }
+    });
+
+    this.candleSeries = this.chart.addSeries(CandlestickSeries, {
+      upColor: "#10b981",
+      downColor: "#f43f5e",
+      borderVisible: false,
+      wickUpColor: "#10b981",
+      wickDownColor: "#f43f5e"
+    });
+
+    this.volumeSeries = this.chart.addSeries(HistogramSeries, {
+      priceFormat: { type: "volume" },
+      priceScaleId: ""
+    });
+    this.volumeSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0 }
+    });
+
+    this.markersPlugin = createSeriesMarkers(this.candleSeries, []);
+
+    this.chart.subscribeCrosshairMove((param) => {
+      if (!param.time || !this.candleSeries) {
+        this.renderLastOhlc();
+        return;
+      }
+      const d = param.seriesData.get(this.candleSeries) as
+        | { open: number; high: number; low: number; close: number; time: number }
+        | undefined;
+      if (d && typeof d.open === "number") {
+        this.renderOhlc(Number(param.time), d.open, d.high, d.low, d.close);
+      } else {
+        this.renderLastOhlc();
+      }
+    });
+
+    this.resizeObs = new ResizeObserver(() => {
+      if (!this.chart) return;
+      const nw = this.stage.clientWidth;
+      const nh = this.stage.clientHeight;
+      if (nw > 0 && nh > 0) {
+        this.chart.applyOptions({ width: nw, height: nh });
+      }
+    });
+    this.resizeObs.observe(this.stage);
   }
 
   private getActiveCandles(): Candle[] {
@@ -101,342 +178,163 @@ export class KlineCanvasChart {
     return this.candles.slice(0, Math.max(1, Math.min(this.candles.length, this.replayIndex + 1)));
   }
 
-  private bindInteractions(): void {
-    this.canvas.addEventListener(
-      "wheel",
-      (e) => {
-        e.preventDefault();
-        this.zoom(e.deltaY > 0 ? 1.18 : 0.84);
-      },
-      { passive: false }
+  private applyData(fitContent: boolean): void {
+    if (!this.chart || !this.candleSeries || !this.volumeSeries) return;
+    const active = this.getActiveCandles();
+    if (active.length === 0) return;
+
+    this.candleSeries.setData(
+      active.map((c) => ({
+        time: c.t as UTCTimestamp,
+        open: c.o,
+        high: c.h,
+        low: c.l,
+        close: c.c
+      }))
     );
 
-    this.canvas.addEventListener("pointerdown", (e) => {
-      this.dragging = true;
-      this.dragStartX = e.clientX;
-      this.dragStartView = this.viewStart;
-      this.canvas.setPointerCapture(e.pointerId);
-    });
+    this.volumeSeries.setData(
+      active.map((c) => ({
+        time: c.t as UTCTimestamp,
+        value: c.v,
+        color: c.c >= c.o ? "rgba(16, 185, 129, 0.28)" : "rgba(244, 63, 94, 0.28)"
+      }))
+    );
 
-    this.canvas.addEventListener("pointermove", (e) => {
-      const rect = this.canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const plotW = Math.max(1, rect.width - 74);
-
-      if (this.dragging) {
-        const dx = e.clientX - this.dragStartX;
-        const barsDelta = Math.round((-dx / plotW) * this.viewCount);
-        const total = this.getActiveCandles().length;
-        this.viewStart = Math.max(
-          0,
-          Math.min(Math.max(0, total - this.viewCount), this.dragStartView + barsDelta)
-        );
-        this.draw();
-        return;
+    // Clear & re-create horizontal Trade Price Lines (Entry / Exit / SL / TP)
+    for (const pl of this.priceLines) {
+      try {
+        this.candleSeries.removePriceLine(pl);
+      } catch {
+        // ignore
       }
+    }
+    this.priceLines = [];
 
-      const active = this.getActiveCandles();
-      const vis = active.slice(this.viewStart, this.viewStart + this.viewCount);
-      if (vis.length === 0) return;
-      const relIdx = Math.floor((x / plotW) * vis.length);
-      if (relIdx >= 0 && relIdx < vis.length) {
-        this.hoverIdx = this.viewStart + relIdx;
-      } else {
-        this.hoverIdx = null;
-      }
-      this.draw();
-    });
-
-    const endDrag = () => {
-      this.dragging = false;
+    const addLine = (
+      price: number | undefined,
+      color: string,
+      title: string,
+      lineStyle: LineStyle
+    ) => {
+      if (price === undefined || !Number.isFinite(price) || price <= 0 || !this.candleSeries) return;
+      this.priceLines.push(
+        this.candleSeries.createPriceLine({
+          price,
+          color,
+          lineWidth: 1,
+          lineStyle,
+          axisLabelVisible: true,
+          title
+        })
+      );
     };
-    this.canvas.addEventListener("pointerup", endDrag);
-    this.canvas.addEventListener("pointercancel", endDrag);
-    this.canvas.addEventListener("pointerleave", () => {
-      this.dragging = false;
-      this.hoverIdx = null;
-      this.draw();
-    });
-  }
 
-  draw(): void {
-    const stage = this.canvas.parentElement;
-    if (!stage) return;
-    const cssW = Math.max(280, stage.clientWidth);
-    const cssH = Math.max(260, stage.clientHeight || 360);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-    if (this.canvas.width !== Math.floor(cssW * dpr) || this.canvas.height !== Math.floor(cssH * dpr)) {
-      this.canvas.width = Math.floor(cssW * dpr);
-      this.canvas.height = Math.floor(cssH * dpr);
+    addLine(this.trade.entryPrice, "#3b82f6", "IN", LineStyle.Solid);
+    if (this.trade.exitPrice !== undefined && this.replayIndex === null) {
+      addLine(this.trade.exitPrice, "#f59e0b", "OUT", LineStyle.Dashed);
     }
+    addLine(this.trade.stopLoss, "#ef4444", "SL", LineStyle.Dashed);
+    addLine(this.trade.takeProfit, "#10b981", "TP", LineStyle.Dashed);
 
-    const ctx = this.canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, cssW, cssH);
-
-    const active = this.getActiveCandles();
-    if (active.length === 0) {
-      ctx.fillStyle = "#888";
-      ctx.font = "13px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("暂无 K 线数据，点击上方「获取 K 线」拉取并本地缓存", cssW / 2, cssH / 2);
-      return;
-    }
-
-    const start = Math.max(0, Math.min(this.viewStart, Math.max(0, active.length - 1)));
-    const vis = active.slice(start, start + this.viewCount);
-    if (vis.length === 0) return;
-
-    const padLeft = 10;
-    const padRight = 70;
-    const padTop = 18;
-    const padBottom = 26;
-    const plotW = cssW - padLeft - padRight;
-    const plotH = cssH - padTop - padBottom;
-
-    // Price range (include trade Entry/Exit/SL/TP if within reasonable range)
-    let minP = Infinity;
-    let maxP = -Infinity;
-    let maxV = 1;
-    for (const c of vis) {
-      if (c.l < minP) minP = c.l;
-      if (c.h > maxP) maxP = c.h;
-      if (c.v > maxV) maxV = c.v;
-    }
-
-    const considerLevel = (lvl?: number) => {
-      if (lvl === undefined || !Number.isFinite(lvl) || lvl <= 0) return;
-      // Only expand range if level is within 25% of candle range so outliers don't flatten candles
-      const mid = (minP + maxP) / 2;
-      if (Math.abs(lvl - mid) <= mid * 0.25) {
-        if (lvl < minP) minP = lvl;
-        if (lvl > maxP) maxP = lvl;
-      }
-    };
-    considerLevel(this.trade.entryPrice);
-    considerLevel(this.trade.exitPrice);
-    considerLevel(this.trade.stopLoss);
-    considerLevel(this.trade.takeProfit);
-
-    const span = maxP - minP || Math.max(1, maxP * 0.01);
-    minP -= span * 0.08;
-    maxP += span * 0.08;
-
-    const priceToY = (p: number) => padTop + ((maxP - p) / (maxP - minP)) * plotH;
-    const stepX = plotW / vis.length;
-    const idxToX = (relIdx: number) => padLeft + (relIdx + 0.5) * stepX;
-
-    const styles = getComputedStyle(this.container);
-    const mutedColor = styles.getPropertyValue("--text-muted").trim() || "#888";
-    const gridColor = "rgba(128, 128, 128, 0.13)";
-
-    // Horizontal grid & price axis
-    ctx.strokeStyle = gridColor;
-    ctx.lineWidth = 1;
-    ctx.fillStyle = mutedColor;
-    ctx.font = "11px monospace";
-    ctx.textAlign = "left";
-    const gridRows = 5;
-    for (let i = 0; i <= gridRows; i++) {
-      const y = padTop + (plotH / gridRows) * i;
-      const priceVal = maxP - ((maxP - minP) / gridRows) * i;
-      ctx.beginPath();
-      ctx.moveTo(padLeft, y);
-      ctx.lineTo(padLeft + plotW, y);
-      ctx.stroke();
-      ctx.fillText(formatPrice(priceVal), padLeft + plotW + 6, y + 4);
-    }
-
-    // Find Entry & Exit candle indices inside visible window
+    // Entry & Exit Candle Markers
     const entrySec = parseLocalDateTimeSec(this.trade.entryTime);
     const exitSec = this.trade.exitTime ? parseLocalDateTimeSec(this.trade.exitTime) : null;
-
-    const findNearestIdx = (targetSec: number): number => {
-      let best = -1;
+    const findNearest = (targetSec: number): Candle | null => {
+      let best: Candle | null = null;
       let bestDiff = Infinity;
-      for (let i = 0; i < vis.length; i++) {
-        const diff = Math.abs(vis[i]!.t - targetSec);
+      for (const c of active) {
+        const diff = Math.abs(c.t - targetSec);
         if (diff < bestDiff) {
           bestDiff = diff;
-          best = i;
+          best = c;
         }
-      }
-      // Only mark if within visible time range
-      if (vis.length > 0 && (targetSec < vis[0]!.t - 86400 * 3 || targetSec > vis[vis.length - 1]!.t + 86400 * 3)) {
-        return -1;
       }
       return best;
     };
 
-    const entryVisIdx = findNearestIdx(entrySec);
-    const exitVisIdx = exitSec ? findNearestIdx(exitSec) : -1;
-
-    // Trade hold zone shading
-    if (entryVisIdx >= 0 && exitVisIdx >= entryVisIdx) {
-      const x1 = idxToX(entryVisIdx);
-      const x2 = idxToX(exitVisIdx);
-      ctx.fillStyle =
-        this.trade.pnl >= 0 ? "rgba(16, 185, 129, 0.07)" : "rgba(244, 63, 94, 0.07)";
-      ctx.fillRect(x1, padTop, Math.max(stepX, x2 - x1), plotH);
+    const markers: SeriesMarker<Time>[] = [];
+    const entryCandle = findNearest(entrySec);
+    if (entryCandle && entryCandle.t <= active[active.length - 1]!.t) {
+      markers.push({
+        time: entryCandle.t as UTCTimestamp,
+        position: this.trade.direction === "long" ? "belowBar" : "aboveBar",
+        color: "#3b82f6",
+        shape: this.trade.direction === "long" ? "arrowUp" : "arrowDown",
+        text: this.trade.direction === "long" ? "做多进场" : "做空进场"
+      });
     }
 
-    // Volume histogram at bottom 15%
-    const volMaxH = plotH * 0.16;
-    const barW = Math.max(1.5, Math.min(12, stepX * 0.66));
-    for (let i = 0; i < vis.length; i++) {
-      const c = vis[i]!;
-      const x = idxToX(i);
-      const bull = c.c >= c.o;
-      const vh = (c.v / maxV) * volMaxH;
-      ctx.fillStyle = bull ? "rgba(16, 185, 129, 0.18)" : "rgba(244, 63, 94, 0.18)";
-      ctx.fillRect(x - barW / 2, padTop + plotH - vh, barW, vh);
-    }
-
-    // Candlesticks
-    for (let i = 0; i < vis.length; i++) {
-      const c = vis[i]!;
-      const x = idxToX(i);
-      const bull = c.c >= c.o;
-      const color = bull ? "#10b981" : "#f43f5e";
-      const yH = priceToY(c.h);
-      const yL = priceToY(c.l);
-      const yO = priceToY(c.o);
-      const yC = priceToY(c.c);
-
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(x, yH);
-      ctx.lineTo(x, yL);
-      ctx.stroke();
-
-      ctx.fillStyle = color;
-      const top = Math.min(yO, yC);
-      const h = Math.max(1.5, Math.abs(yC - yO));
-      ctx.fillRect(x - barW / 2, top, barW, h);
-    }
-
-    // Horizontal Trade Level Lines (Entry, Exit, SL, TP)
-    const drawLevelLine = (price: number | undefined, color: string, label: string, dashed = true) => {
-      if (price === undefined || !Number.isFinite(price)) return;
-      const y = priceToY(price);
-      if (y < padTop - 4 || y > padTop + plotH + 4) return;
-      ctx.save();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.2;
-      if (dashed) ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.moveTo(padLeft, y);
-      ctx.lineTo(padLeft + plotW, y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Price tag on right axis
-      ctx.fillStyle = color;
-      ctx.fillRect(padLeft + plotW + 2, y - 8, 66, 16);
-      ctx.fillStyle = "#fff";
-      ctx.font = "bold 10px monospace";
-      ctx.textAlign = "left";
-      ctx.fillText(label, padLeft + plotW + 5, y + 3.5);
-      ctx.restore();
-    };
-
-    drawLevelLine(this.trade.stopLoss, "#ef4444", `SL ${formatPrice(this.trade.stopLoss ?? 0)}`, true);
-    drawLevelLine(this.trade.takeProfit, "#10b981", `TP ${formatPrice(this.trade.takeProfit ?? 0)}`, true);
-    drawLevelLine(this.trade.entryPrice, "#3b82f6", `IN ${formatPrice(this.trade.entryPrice)}`, false);
-    if (this.trade.exitPrice !== undefined) {
-      drawLevelLine(this.trade.exitPrice, "#f59e0b", `OUT ${formatPrice(this.trade.exitPrice)}`, true);
-    }
-
-    // Entry & Exit vertical markers + arrow badges
-    if (entryVisIdx >= 0) {
-      const x = idxToX(entryVisIdx);
-      const y = priceToY(this.trade.entryPrice);
-      ctx.save();
-      ctx.strokeStyle = "rgba(59, 130, 246, 0.55)";
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(x, padTop);
-      ctx.lineTo(x, padTop + plotH);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = "#3b82f6";
-      ctx.beginPath();
-      ctx.arc(x, y, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#fff";
-      ctx.font = "bold 10px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(this.trade.direction === "long" ? "▲ 进场" : "▼ 进场", x, padTop + 12);
-      ctx.restore();
-    }
-
-    if (exitVisIdx >= 0 && this.trade.exitPrice !== undefined) {
-      const x = idxToX(exitVisIdx);
-      const y = priceToY(this.trade.exitPrice);
-      ctx.save();
-      ctx.strokeStyle = "rgba(245, 158, 11, 0.55)";
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(x, padTop);
-      ctx.lineTo(x, padTop + plotH);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = "#f59e0b";
-      ctx.beginPath();
-      ctx.arc(x, y, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#f59e0b";
-      ctx.font = "bold 10px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("● 出场", x, padTop + plotH - 6);
-      ctx.restore();
-    }
-
-    // Time axis labels
-    ctx.fillStyle = mutedColor;
-    ctx.font = "10px monospace";
-    ctx.textAlign = "center";
-    const labelCount = Math.min(6, vis.length);
-    for (let i = 0; i < labelCount; i++) {
-      const idx = Math.floor((i / Math.max(1, labelCount - 1)) * (vis.length - 1));
-      const c = vis[idx];
-      if (!c) continue;
-      ctx.fillText(formatTs(c.t), idxToX(idx), cssH - 8);
-    }
-
-    // Hover crosshair & OHLC bar
-    const inspectIdx = this.hoverIdx !== null ? this.hoverIdx : active.length - 1;
-    const inspectCandle = active[inspectIdx] ?? vis[vis.length - 1]!;
-    if (this.hoverIdx !== null) {
-      const rel = this.hoverIdx - start;
-      if (rel >= 0 && rel < vis.length) {
-        const hx = idxToX(rel);
-        const hy = priceToY(inspectCandle.c);
-        ctx.save();
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.5)";
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath();
-        ctx.moveTo(hx, padTop);
-        ctx.lineTo(hx, padTop + plotH);
-        ctx.moveTo(padLeft, hy);
-        ctx.lineTo(padLeft + plotW, hy);
-        ctx.stroke();
-        ctx.restore();
+    if (exitSec && this.trade.exitPrice !== undefined) {
+      const lastT = active[active.length - 1]!.t;
+      if (exitSec <= lastT + 3600) {
+        const exitCandle = findNearest(exitSec);
+        if (exitCandle) {
+          markers.push({
+            time: exitCandle.t as UTCTimestamp,
+            position: this.trade.direction === "long" ? "aboveBar" : "belowBar",
+            color: "#f59e0b",
+            shape: "circle",
+            text: "出场"
+          });
+        }
       }
     }
 
-    const chgPct = inspectCandle.o > 0 ? ((inspectCandle.c - inspectCandle.o) / inspectCandle.o) * 100 : 0;
-    const isUp = inspectCandle.c >= inspectCandle.o;
+    markers.sort((a, b) => Number(a.time) - Number(b.time));
+    this.markersPlugin?.setMarkers(markers);
+
+    if (fitContent) {
+      this.chart.timeScale().fitContent();
+    }
+    this.renderLastOhlc();
+  }
+
+  private renderLastOhlc(): void {
+    const active = this.getActiveCandles();
+    const last = active[active.length - 1];
+    if (!last) return;
+    this.renderOhlc(last.t, last.o, last.h, last.l, last.c);
+  }
+
+  private renderOhlc(t: number, o: number, h: number, l: number, c: number): void {
+    const chg = o > 0 ? ((c - o) / o) * 100 : 0;
+    const isUp = c >= o;
     this.ohlcBar.innerHTML =
-      `<span class="nj-ohlc-time">${formatTs(inspectCandle.t)}</span>` +
-      `<span>O <b>${formatPrice(inspectCandle.o)}</b></span>` +
-      `<span>H <b>${formatPrice(inspectCandle.h)}</b></span>` +
-      `<span>L <b>${formatPrice(inspectCandle.l)}</b></span>` +
-      `<span class="${isUp ? "is-win" : "is-loss"}">C <b>${formatPrice(inspectCandle.c)}</b> (${chgPct >= 0 ? "+" : ""}${chgPct.toFixed(2)}%)</span>`;
+      `<span class="nj-ohlc-time">${formatTs(t)}</span>` +
+      `<span>O <b>${formatPrice(o)}</b></span>` +
+      `<span>H <b>${formatPrice(h)}</b></span>` +
+      `<span>L <b>${formatPrice(l)}</b></span>` +
+      `<span class="${isUp ? "is-win" : "is-loss"}">C <b>${formatPrice(c)}</b> (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</span>`;
+  }
+
+  setReplayIndex(idx: number | null): void {
+    this.replayIndex = idx;
+    this.applyData(false);
+    this.chart?.timeScale().scrollToRealTime();
+  }
+
+  zoom(factor: number): void {
+    if (!this.chart) return;
+    const ts = this.chart.timeScale();
+    const range = ts.getVisibleLogicalRange();
+    if (!range) return;
+    const center = (range.from + range.to) / 2;
+    const halfSpan = Math.max(8, ((range.to - range.from) / 2) * factor);
+    ts.setVisibleLogicalRange({
+      from: center - halfSpan,
+      to: center + halfSpan
+    });
+  }
+
+  destroy(): void {
+    this.resizeObs?.disconnect();
+    this.resizeObs = null;
+    this.chart?.remove();
+    this.chart = null;
+    this.candleSeries = null;
+    this.volumeSeries = null;
+    this.markersPlugin = null;
+    this.priceLines = [];
   }
 }
