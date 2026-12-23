@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>交易复盘</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1>交易复盘</h1>
+        <span id="vault" class="vault-pill"></span>
+      </div>
+      <div class="topbar-right">
+        <select id="acc-filter" class="select"></select>
+        <input id="search" type="search" class="search" placeholder="搜索品种、策略、复盘…">
+      </div>
+    </header>
+    <section id="kpis" class="kpi-grid"></section>
+    <main id="trades" class="trades-list"></main>
+  </div>
+  <script src="index.js"></script>
+</body>
+</html>
